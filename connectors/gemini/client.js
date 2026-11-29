@@ -166,7 +166,7 @@ async function callGenerateContent(body, requestedModel) {
         const isOverloaded  = err.status === 503;
         const isNetworkTransient = err.transient === true; // timeout/dropped connection, see callGenerateContentOnce
         // 404 = model ID retired/unknown (Google shuts down Gemini IDs on a
-        // schedule, and 3.6+ Flash are short-term-availability models). The
+        // schedule). The
         // same ID is missing under every key, so skip the remaining keys and
         // advance to the next fallback model rather than failing the call.
         const isModelGone = err.status === 404;
