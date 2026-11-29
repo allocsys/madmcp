@@ -106,6 +106,42 @@ describe("connectors/repomap/tools.js", () => {
       expect(result.isError).toBeUndefined();
     });
 
+    it("running with no progress for >5 min: warns the job is orphaned, suggests force: true, stops polling", async () => {
+      vi.useFakeTimers();
+      const progress_at = new Date(Date.now() - 10 * 60000).toISOString();
+      getScanStatus.mockResolvedValue({ status: "running", files_done: 112, files_total: 625, progress_at });
+
+      const result = await settle(map({ jobId: "job-1" }));
+
+      const text = result.content[0].text;
+      expect(text).toMatch(/112\/625/);
+      expect(text).toMatch(/WARNING: no progress for 10 min/);
+      expect(text).toMatch(/force: true/);
+      expect(text).not.toMatch(/Still in progress/);
+      expect(getScanStatus).toHaveBeenCalledTimes(1);
+    });
+
+    it("running with recent progress: no stall warning, keeps polling hint", async () => {
+      vi.useFakeTimers();
+      const progress_at = new Date(Date.now() - 60000).toISOString();
+      getScanStatus.mockResolvedValue({ status: "running", files_done: 3, files_total: 10, progress_at });
+
+      const result = await settle(map({ jobId: "job-1" }));
+
+      expect(result.content[0].text).not.toMatch(/no progress/);
+      expect(result.content[0].text).toMatch(/Still in progress -- call map again with jobId "job-1"/);
+    });
+
+    it("running without progress_at (worker not migrated yet): no stall warning", async () => {
+      vi.useFakeTimers();
+      getScanStatus.mockResolvedValue({ status: "running", files_done: 3, files_total: 10 });
+
+      const result = await settle(map({ jobId: "job-1" }));
+
+      expect(result.content[0].text).not.toMatch(/no progress/);
+      expect(result.content[0].text).toMatch(/Still in progress/);
+    });
+
     it("done, no mode: reports done and invites a follow-up query", async () => {
       getScanStatus.mockResolvedValueOnce({ status: "done", files_scanned: 12, files_changed: 3, chunks_embedded: 40 });
 
@@ -243,6 +279,20 @@ describe("connectors/repomap/tools.js", () => {
 
       expect(result.content[0].text).toMatch(/Still in progress -- call map again with jobId "job-8" to resume\./);
       expect(searchChunks).not.toHaveBeenCalled();
+    });
+
+    it("scan job stalled (no progress >5 min): warns and suggests force instead of a resume hint", async () => {
+      getFreshness.mockResolvedValueOnce({ scanned: false });
+      startScan.mockResolvedValueOnce({ jobId: "job-11", status: "queued" });
+      vi.useFakeTimers();
+      const progress_at = new Date(Date.now() - 8 * 60000).toISOString();
+      getScanStatus.mockResolvedValue({ status: "running", files_done: 112, files_total: 625, progress_at });
+
+      const result = await settle(map({ repo: "widgets" }));
+
+      expect(result.content[0].text).toMatch(/WARNING: no progress for 8 min/);
+      expect(result.content[0].text).toMatch(/force: true/);
+      expect(result.content[0].text).not.toMatch(/Still in progress/);
     });
 
     it("scan does not finish in budget, with mode: resume hint includes the query args to repeat", async () => {

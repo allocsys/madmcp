@@ -29,7 +29,7 @@ export async function getScanJob(jobId) {
 export async function claimNextQueuedJob(workerId) {
   const { rows } = await query(
     `UPDATE scan_jobs
-     SET status = 'running', claimed_by = $1, started_at = now()
+     SET status = 'running', claimed_by = $1, started_at = now(), progress_at = now()
      WHERE id = (
        SELECT id FROM scan_jobs
        WHERE status = 'queued'
@@ -48,15 +48,17 @@ export async function claimNextQueuedJob(workerId) {
 // is still 'running', instead of callers only ever seeing 'running' with no
 // sense of how far along a long scan (e.g. a full re-embed) actually is.
 export async function setJobFilesTotal(jobId, total) {
-  await query(`UPDATE scan_jobs SET files_total = $2 WHERE id = $1`, [jobId, total]);
+  await query(`UPDATE scan_jobs SET files_total = $2, progress_at = now() WHERE id = $1`, [jobId, total]);
 }
 
 // Bumps files_done by one -- called once per file in queue.js's pass 2 loop,
 // in a finally so it counts regardless of whether that file's pass 2 work
 // succeeded or failed (a failed file has still been "processed" for progress
-// purposes, even though its fully_indexed_at stays NULL for retry).
+// purposes, even though its fully_indexed_at stays NULL for retry). Also stamps
+// progress_at, so a 'running' job that stops advancing (e.g. the worker process
+// restarted mid-scan and nothing recovers 'running' jobs) is detectable by map.
 export async function incrementJobFilesDone(jobId) {
-  await query(`UPDATE scan_jobs SET files_done = files_done + 1 WHERE id = $1`, [jobId]);
+  await query(`UPDATE scan_jobs SET files_done = files_done + 1, progress_at = now() WHERE id = $1`, [jobId]);
 }
 
 export async function finishScanJob(jobId, { status, error, filesScanned, filesChanged, chunksEmbedded }) {
