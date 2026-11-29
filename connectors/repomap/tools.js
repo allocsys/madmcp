@@ -4,7 +4,7 @@
 // the name similarity caused repeated mix-ups between polling a scan and
 // querying the graph, and because staleness used to be silently healed in
 // the background instead of being visible to the caller. Backed by the
-// repo_map worker (worker/, deployed separately on Railway) -- see
+// repo_map worker (worker/, deployed separately on Render) -- see
 // client.js for the HTTP/DB layer.
 // ---------------------------------------------------------------------------
 

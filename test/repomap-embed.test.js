@@ -3,7 +3,8 @@
 // Covers:
 //   - successful embedding request shape & response parsing
 //   - API key rotation on 401/403/429 status codes
-//   - throwing immediately on non-rotation errors (e.g. 500)
+//   - moving to the next key on 5xx / timeout / network errors
+//   - throwing immediately on non-retryable errors (e.g. 400)
 //   - input validation / configuration guard when GEMINI_API_KEYS is empty
 // ---------------------------------------------------------------------------
 
@@ -98,11 +99,11 @@ describe("connectors/repomap/embed.js", () => {
     expect(global.fetch.mock.calls[1][1].headers["x-goog-api-key"]).toBe("key-fresh");
   });
 
-  it("throws immediately without rotating on non-rotation errors (e.g. 500)", async () => {
+  it("throws immediately without rotating on non-retryable errors (e.g. 400)", async () => {
     global.fetch = vi.fn().mockResolvedValueOnce({
       ok: false,
-      status: 500,
-      text: async () => "Internal Server Error",
+      status: 400,
+      text: async () => "Bad Request",
     });
 
     vi.doMock("../config.js", () => ({
@@ -110,7 +111,26 @@ describe("connectors/repomap/embed.js", () => {
     }));
 
     const { embedQuery } = await import("../connectors/repomap/embed.js");
-    await expect(embedQuery("test")).rejects.toThrow(/Gemini embeddings request failed \(500\)/);
+    await expect(embedQuery("test")).rejects.toThrow(/Gemini embeddings request failed \(400\)/);
     expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["500", () => Promise.resolve({ ok: false, status: 500, text: async () => "boom" })],
+    ["408", () => Promise.resolve({ ok: false, status: 408, text: async () => "slow" })],
+    ["timeout", () => Promise.reject(Object.assign(new Error("timed out"), { name: "TimeoutError" }))],
+    ["network error", () => Promise.reject(new TypeError("fetch failed"))],
+  ])("tries the next key after a %s", async (_label, fail) => {
+    global.fetch = vi.fn()
+      .mockImplementationOnce(fail)
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ embedding: { values: [1] } }) });
+
+    vi.doMock("../config.js", () => ({
+      GEMINI_API_KEYS: ["key-1", "key-2"],
+    }));
+
+    const { embedQuery } = await import("../connectors/repomap/embed.js");
+    await expect(embedQuery("test")).resolves.toEqual([1]);
+    expect(global.fetch.mock.calls[1][1].headers["x-goog-api-key"]).toBe("key-2");
   });
 });

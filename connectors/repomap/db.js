@@ -3,7 +3,7 @@
 // Neon/pgvector database the repo_map worker writes to (worker/src/db/).
 //
 // Deliberately a SEPARATE connection string (REPO_MAP_DATABASE_URL) from the
-// one the worker uses (DATABASE_URL, Railway-only) -- point this at a
+// one the worker uses (DATABASE_URL, Render-only) -- point this at a
 // read-only Postgres role in Neon, not the worker's read-write credential.
 // That way "madmcp only reads, the worker only writes" is enforced by the
 // database itself, not just by which functions happen to be called from

@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------
 // connectors/repomap/client.js — map (index+query) talks to the
-// repo_map worker (worker/, deployed separately on Railway) over HTTP,
+// repo_map worker (worker/, deployed separately on Render) over HTTP,
 // auth'd with a shared-secret bearer token (worker/src/auth.js). Scanning a
 // repo requires a clone token minted via GitHub App auth (same mechanism as
 // the gh_token MCP tool), since the worker needs to clone the
