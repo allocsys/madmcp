@@ -22,7 +22,7 @@ export async function queryChunks({ owner, repo, query: text, topK = 10 }) {
   const repoRow = await getRepoRow(owner, repo);
   if (!repoRow) return [];
 
-  const [embedding] = await embedTexts([text]);
+  const [embedding] = await embedTexts([text], { kind: 'query' });
   const vec = pgvector.toSql(embedding);
 
   const { rows } = await query(

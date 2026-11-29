@@ -42,7 +42,7 @@ export async function getEmbeddingsForPageIds(pageIds) {
 // for calibration.
 export async function findSimilarPages(text, { maxDistance = NOTION_DEDUP_MAX_DISTANCE, limit = 3 } = {}) {
   if (!text) return [];
-  const embedding = await embedQuery(text);
+  const embedding = await embedQuery(text, "search result");
   const vec = pgvector.toSql(embedding);
   const { rows } = await query(
     `SELECT page_id, embedding <=> $1 AS distance
@@ -84,7 +84,7 @@ export function cosineDistance(a, b) {
 export async function rerankByQuery(text, candidates) {
   if (!candidates.length) return candidates;
   const [queryEmbedding, embeddings] = await Promise.all([
-    embedQuery(text),
+    embedQuery(text, "search result"),
     getEmbeddingsForPageIds(candidates.map((c) => c.pageId)),
   ]);
 

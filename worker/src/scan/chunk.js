@@ -3,7 +3,7 @@
 
 import { hashContent } from './hash.js';
 
-// gemini-embedding-001's batchEmbedContents rejects an individual request
+// gemini-embedding-2's batchEmbedContents rejects an individual request
 // whose input exceeds its token limit with a plain 400 -- embedBatchWithRotation
 // (worker/src/embed/gemini.js) only treats 401/403/429 as retryable/skippable,
 // so a 400 throws and aborts the WHOLE scan job (see queue.js's per-file

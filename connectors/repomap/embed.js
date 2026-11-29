@@ -11,7 +11,9 @@
 
 import { GEMINI_API_KEYS } from "../../config.js";
 
-const MODEL = "gemini-embedding-001";
+const MODEL = "gemini-embedding-2";
+// gemini-embedding-2 has no task_type: the task goes in the text (see worker/src/embed/gemini.js).
+const DEFAULT_TASK = "code retrieval";
 const OUTPUT_DIMENSIONALITY = 1536; // must match chunks.embedding vector(1536) in worker/src/db/schema.sql
 const API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 const EMBED_QUERY_TIMEOUT_MS = 5000; // per key attempt; a hung call must not hang the calling tool
@@ -19,7 +21,7 @@ const EMBED_QUERY_TIMEOUT_MS = 5000; // per key attempt; a hung call must not ha
 // Embeds a single query string. Tries each configured Gemini key in order
 // (same rotation convention as GEMINI_API_KEYS elsewhere in this repo),
 // moving to the next key only on an auth/quota-shaped failure (401/403/429).
-export async function embedQuery(text) {
+export async function embedQuery(text, task = DEFAULT_TASK) {
   if (!GEMINI_API_KEYS.length) {
     throw new Error("GEMINI_API_KEYS (or legacy GEMINI_API_KEY) is not set -- required to embed map.query search queries.");
   }
@@ -35,7 +37,7 @@ export async function embedQuery(text) {
         },
         body: JSON.stringify({
           model: `models/${MODEL}`,
-          content: { parts: [{ text }] },
+          content: { parts: [{ text: `task: ${task} | query: ${text}` }] },
           outputDimensionality: OUTPUT_DIMENSIONALITY,
         }),
         signal: globalThis.AbortSignal.timeout(EMBED_QUERY_TIMEOUT_MS),

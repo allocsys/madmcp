@@ -58,15 +58,15 @@ describe("connectors/repomap/embed.js", () => {
     expect(global.fetch).toHaveBeenCalledTimes(1);
 
     const [url, init] = global.fetch.mock.calls[0];
-    expect(url).toContain("gemini-embedding-001:embedContent");
+    expect(url).toContain("gemini-embedding-2:embedContent");
     expect(init.method).toBe("POST");
     expect(init.headers["x-goog-api-key"]).toBe("key-1");
     expect(init.headers["Content-Type"]).toBe("application/json");
 
     const sentBody = JSON.parse(init.body);
     expect(sentBody).toEqual({
-      model: "models/gemini-embedding-001",
-      content: { parts: [{ text: "parse config" }] },
+      model: "models/gemini-embedding-2",
+      content: { parts: [{ text: "task: code retrieval | query: parse config" }] },
       outputDimensionality: 1536,
     });
   });

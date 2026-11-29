@@ -97,8 +97,20 @@ describe('embedTexts', () => {
 
     const body = JSON.parse(capturedOptions.body);
     assert.equal(body.requests.length, 2);
-    assert.equal(body.requests[0].content.parts[0].text, 'text one');
+    assert.equal(body.requests[0].model, 'models/gemini-embedding-2');
+    assert.equal(body.requests[0].content.parts[0].text, 'title: none | text: text one');
     assert.equal(body.requests[0].outputDimensionality, 1536);
+  });
+
+  test("kind 'query' uses the query task prefix", async () => {
+    let capturedBody;
+    globalThis.fetch = async (_url, options) => {
+      capturedBody = JSON.parse(options.body);
+      return { ok: true, json: async () => ({ embeddings: [{ values: [0.1] }] }) };
+    };
+
+    await embedTexts(['find parser'], { kind: 'query' });
+    assert.equal(capturedBody.requests[0].content.parts[0].text, 'task: code retrieval | query: find parser');
   });
 
   test('throws an error when fetch response is not ok (single key, non-rotation-shaped)', async () => {
