@@ -3,8 +3,19 @@ import { embedTexts } from '../embed/gemini.js';
 // Auth failures (401/403) and rate limits (429, including a recorded
 // cooldown) are about the API keys, not about any one file's content, so
 // retrying file by file can't help and would just burn calls.
-function isKeyLevelError(err) {
+export function isKeyLevelError(err) {
   return err?.status === 401 || err?.status === 403 || err?.status === 429;
+}
+
+// embedTexts only throws a key-level error once EVERY key is unusable (dead,
+// or rate limited past the wait cap), so continuing the scan would just fail
+// every remaining window instantly. Returns that error if any file in the
+// results hit one (so the scan can stop early), else null.
+export function findKeyLevelFailure(results) {
+  for (const r of results.values()) {
+    if (r.error && isKeyLevelError(r.error)) return r.error;
+  }
+  return null;
 }
 
 // Embeds the chunks of several files together so embedTexts can fill its
