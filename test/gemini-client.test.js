@@ -513,7 +513,7 @@ describe("Gemini Connector - Client and Cascading Cascade (client.js)", () => {
       mockGet.mockResolvedValue(null); // nothing cooling down initially
     });
 
-    it("records a fixed 20s cooldown on a 503 (overloaded) response", async () => {
+    it("records a model-wide 60s cooldown on a 503 (overloaded) response", async () => {
       global.fetch = vi.fn()
         .mockResolvedValueOnce({ ok: false, status: 503, statusText: "Service Unavailable", text: async () => "Overloaded" })
         .mockResolvedValueOnce({
@@ -523,10 +523,10 @@ describe("Gemini Connector - Client and Cascading Cascade (client.js)", () => {
 
       const res = await clientModule.geminiGenerate("trigger 503");
       expect(res).toBe("recovered");
-      expect(mockSet).toHaveBeenCalledWith("gemini:cooldown:gemini-flash-latest", "1", { ex: 20 });
+      expect(mockSet).toHaveBeenCalledWith("gemini-model:cooldown:gemini-flash-latest", "1", { ex: 60 });
     });
 
-    it("records a fixed 20s cooldown on a network timeout (transient) error", async () => {
+    it("records a model-wide 180s cooldown on a request timeout", async () => {
       global.fetch = vi.fn()
         .mockRejectedValueOnce({ name: "AbortError", message: "The operation was aborted." })
         .mockResolvedValueOnce({
@@ -536,7 +536,82 @@ describe("Gemini Connector - Client and Cascading Cascade (client.js)", () => {
 
       const res = await clientModule.geminiGenerate("trigger timeout");
       expect(res).toBe("recovered from timeout");
-      expect(mockSet).toHaveBeenCalledWith("gemini:cooldown:gemini-flash-latest", "1", { ex: 20 });
+      expect(mockSet).toHaveBeenCalledWith("gemini-model:cooldown:gemini-flash-latest", "1", { ex: 180 });
+    });
+
+    it("skips the remaining keys on a 503 and advances to the next model", async () => {
+      mockConfig.GEMINI_API_KEYS = ["key-0", "key-1"];
+      global.fetch = vi.fn()
+        .mockResolvedValueOnce({ ok: false, status: 503, statusText: "Service Unavailable", text: async () => "Overloaded" })
+        .mockResolvedValueOnce({
+          ok: true,
+          text: async () => JSON.stringify({ candidates: [{ content: { parts: [{ text: "next model" }] } }] }),
+        });
+
+      const res = await clientModule.geminiGenerate("503 on multi-key");
+      expect(res).toBe("next model");
+      // key-1 on the overloaded primary must NOT be tried.
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+      const [url, init] = global.fetch.mock.calls[1];
+      expect(url).toContain("fallback-lite-1:generateContent");
+      expect(init.headers["x-goog-api-key"]).toBe("key-0");
+    });
+
+    it("skips a model with a recorded model-wide cooldown without spending a request", async () => {
+      mockGet.mockImplementation(async (k) => (k === "gemini-model:cooldown:gemini-flash-latest" ? "1" : null));
+      global.fetch = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        text: async () => JSON.stringify({ candidates: [{ content: { parts: [{ text: "fallback only" }] } }] }),
+      });
+
+      const res = await clientModule.geminiGenerate("primary is cooling down");
+      expect(res).toBe("fallback only");
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      expect(global.fetch.mock.calls[0][0]).toContain("fallback-lite-1:generateContent");
+    });
+
+    it("never skips the final model on a model-wide cooldown", async () => {
+      mockGet.mockImplementation(async (k) => (k.startsWith("gemini-model:cooldown:") ? "1" : null));
+      global.fetch = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        text: async () => JSON.stringify({ candidates: [{ content: { parts: [{ text: "last resort" }] } }] }),
+      });
+
+      const res = await clientModule.geminiGenerate("everything is cooling down");
+      expect(res).toBe("last resort");
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      expect(global.fetch.mock.calls[0][0]).toContain("fallback-lite-2:generateContent");
+    });
+
+    it("uses the shorter timeout for models with fallbacks behind them and the full one for the final model", async () => {
+      const spy = vi.spyOn(global, "setTimeout");
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        text: async () => JSON.stringify({ candidates: [{ content: { parts: [{ text: "ok" }] } }] }),
+      });
+
+      await clientModule.geminiGenerate("non-final");
+      expect(spy).toHaveBeenCalledWith(expect.any(Function), 35000);
+
+      spy.mockClear();
+      // An explicit model has no fallbacks, so it is the final model.
+      await clientModule.geminiGenerate("final only", { model: "fallback-lite-1" });
+      expect(spy).toHaveBeenCalledWith(expect.any(Function), 55000);
+      spy.mockRestore();
+    });
+
+    it("logs one line per failed attempt (model, key position, reason, ms)", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      global.fetch = vi.fn()
+        .mockResolvedValueOnce({ ok: false, status: 503, statusText: "Service Unavailable", text: async () => "Overloaded" })
+        .mockResolvedValueOnce({
+          ok: true,
+          text: async () => JSON.stringify({ candidates: [{ content: { parts: [{ text: "ok" }] } }] }),
+        });
+
+      await clientModule.geminiGenerate("log it");
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^\[gemini-cascade\] model=gemini-flash-latest key=#0 http 503 after \d+ms$/));
+      warn.mockRestore();
     });
 
     it("does NOT record a cooldown on a non-retryable error (400)", async () => {
