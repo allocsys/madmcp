@@ -45,16 +45,43 @@ function unindexedNote(status) {
   return `WARNING: ${n} file${n === 1 ? " is" : "s are"} not fully indexed (pass 2 failed in an earlier scan), so results may be incomplete. They are retried automatically on a map call once ~15 min have passed since the last scan, or right away with force: true.`;
 }
 
+// A 'running' job whose progress_at (stamped on claim and every file finished)
+// has not moved for this long is treated as stalled. Nothing recovers 'running'
+// jobs after a worker restart, so such a job would otherwise read as "running"
+// forever. Generous vs. normal pace (a pass-2 window is 16 files).
+const STALL_MS = 5 * 60 * 1000;
+
+function stalledForMs(job, now = Date.now()) {
+  if (job.status !== "running" || !job.progress_at) return 0;
+  const at = new Date(job.progress_at).getTime();
+  if (Number.isNaN(at)) return 0;
+  const idle = now - at;
+  return idle >= STALL_MS ? idle : 0;
+}
+
+function stallNote(job) {
+  const idle = stalledForMs(job);
+  if (!idle) return "";
+  return `WARNING: no progress for ${Math.round(idle / 60000)} min -- the worker probably restarted mid-scan and this job is orphaned. Call map with repo + force: true to start a fresh scan (already-indexed files are skipped).`;
+}
+
 function jobLine(job) {
   if (job.status === "done") {
     const base = `done (${job.files_scanned ?? "?"} files scanned, ${job.files_changed ?? "?"} changed, ${job.chunks_embedded ?? "?"} chunks embedded)`;
     return job.error ? `${base}\n${describeScanProblems(job.error)}` : base;
   }
   if (job.status === "failed") return `failed -- ${job.error || "unknown error"}`;
-  if (job.status === "running" && job.files_total) {
-    return `running ${renderBar(job.files_done ?? 0, job.files_total)}`;
-  }
-  return job.status; // queued
+  const base = job.status === "running" && job.files_total
+    ? `running ${renderBar(job.files_done ?? 0, job.files_total)}`
+    : job.status; // queued, or running before the file total is known
+  const stall = stallNote(job);
+  return stall ? `${base}\n${stall}` : base;
+}
+
+// Tail line for a scan that is not finished yet: keep polling, unless it is
+// stalled -- then the stall warning in jobLine already says what to do instead.
+function stillInProgressHint(job, hint) {
+  return stalledForMs(job) ? "" : `\n${hint}`;
 }
 
 // Polls a jobId to completion or until budgetMs elapses (default ~45s, kept
@@ -63,7 +90,7 @@ function jobLine(job) {
 async function pollToBudget(jobId, budgetMs = 45000, intervalMs = 3000) {
   const deadline = Date.now() + budgetMs;
   let job = await getScanStatus(jobId);
-  while (job.status !== "done" && job.status !== "failed" && Date.now() < deadline) {
+  while (job.status !== "done" && job.status !== "failed" && !stalledForMs(job) && Date.now() < deadline) {
     await sleep(intervalMs);
     job = await getScanStatus(jobId);
   }
@@ -114,7 +141,7 @@ export function register(server) {
         if (jobId) {
           const job = await pollToBudget(jobId);
           if (job.status !== "done") {
-            return { content: [{ type: "text", text: `Job ${jobId}: ${jobLine(job)}\nStill in progress -- call map again with jobId "${jobId}" to keep polling.` }] };
+            return { content: [{ type: "text", text: `Job ${jobId}: ${jobLine(job)}${stillInProgressHint(job, `Still in progress -- call map again with jobId "${jobId}" to keep polling.`)}` }] };
           }
           const doneText = `Job ${jobId}: ${jobLine(job)}`;
           if (!mode) {
@@ -167,7 +194,7 @@ export function register(server) {
         const progress = `${header}\n${jobLine(finalJob)}`;
 
         if (finalJob.status !== "done") {
-          return { content: [{ type: "text", text: `${progress}\nStill in progress -- call map again with jobId "${job0.jobId}"${mode ? ` (and the same repo/mode/${mode === "search" ? "query" : "symbol or file"} args)` : ""} to resume.` }] };
+          return { content: [{ type: "text", text: `${progress}${stillInProgressHint(finalJob, `Still in progress -- call map again with jobId "${job0.jobId}"${mode ? ` (and the same repo/mode/${mode === "search" ? "query" : "symbol or file"} args)` : ""} to resume.`)}` }] };
         }
         if (!mode) {
           return { content: [{ type: "text", text: progress }] };
