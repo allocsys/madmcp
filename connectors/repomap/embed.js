@@ -18,9 +18,15 @@ const OUTPUT_DIMENSIONALITY = 1536; // must match chunks.embedding vector(1536) 
 const API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 const EMBED_QUERY_TIMEOUT_MS = 5000; // per key attempt; a hung call must not hang the calling tool
 
+// Auth/quota failures, 408, 5xx, timeouts and network errors (no status) can
+// succeed on another key or attempt; other statuses (e.g. 400) cannot.
+function canTryNextKey({ status }) {
+  return !status || [401, 403, 408, 429].includes(status) || status >= 500;
+}
+
 // Embeds a single query string. Tries each configured Gemini key in order
 // (same rotation convention as GEMINI_API_KEYS elsewhere in this repo),
-// moving to the next key only on an auth/quota-shaped failure (401/403/429).
+// moving to the next key on any retryable failure (see canTryNextKey).
 export async function embedQuery(text, task = DEFAULT_TASK) {
   if (!GEMINI_API_KEYS.length) {
     throw new Error("GEMINI_API_KEYS (or legacy GEMINI_API_KEY) is not set -- required to embed map.query search queries.");
@@ -54,8 +60,7 @@ export async function embedQuery(text, task = DEFAULT_TASK) {
       return embedding.values;
     } catch (err) {
       lastErr = err;
-      if (err.status === 401 || err.status === 403 || err.status === 429) continue; // try next key
-      throw err; // not a key-rotation-shaped failure -- surface immediately
+      if (!canTryNextKey(err)) throw err;
     }
   }
   throw lastErr;

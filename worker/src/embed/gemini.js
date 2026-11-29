@@ -142,6 +142,9 @@ export function secondsUntilQuotaReset(now = new Date()) {
 const cooldownUntil = new Map();
 // keyIndex -> epoch ms until which that key is skipped after a 401/403.
 const deadUntil = new Map();
+// keyIndex -> why it is unusable, for the all-keys-failed error message.
+const cooldownDaily = new Map();
+const deadStatus = new Map();
 // keyIndex -> [{ t, requests, tokens }] sent within the pacing window.
 const paceLog = new Map();
 // Rotates which key each embedTexts() call starts its batch loop on, same
@@ -156,6 +159,8 @@ let keyRotationCounter = 0;
 export function __resetRotationStateForTests() {
   cooldownUntil.clear();
   deadUntil.clear();
+  cooldownDaily.clear();
+  deadStatus.clear();
   paceLog.clear();
   keyRotationCounter = 0;
 }
@@ -170,14 +175,32 @@ function isDead(keyIndex) {
   return until !== undefined && until > Date.now();
 }
 
-function setCooldown(keyIndex, seconds) {
+function setCooldown(keyIndex, seconds, daily = false) {
+  cooldownDaily.set(keyIndex, daily);
   const ttl = Number.isFinite(seconds) && seconds > 0 ? seconds : DEFAULT_COOLDOWN_SECONDS;
   cooldownUntil.set(keyIndex, Date.now() + ttl * 1000);
 }
 
 function markDead(keyIndex, status) {
+  deadStatus.set(keyIndex, status);
   deadUntil.set(keyIndex, Date.now() + DEAD_KEY_COOLDOWN_SECONDS * 1000);
   console.warn(`Gemini embeddings: key #${keyIndex} returned ${status}; skipping it for ${DEAD_KEY_COOLDOWN_SECONDS}s`);
+}
+
+// One short entry per configured key (index only, never the key itself), e.g.
+// "#0 rejected (401), #1 daily quota (429, 36000s left)".
+function describeKeys(apiKeys) {
+  const secondsLeft = (until) => Math.ceil((until - Date.now()) / 1000);
+  return apiKeys
+    .map((_, i) => {
+      if (isDead(i)) return `#${i} rejected (${deadStatus.get(i)})`;
+      if (isCoolingDown(i)) {
+        const kind = cooldownDaily.get(i) ? 'daily quota' : 'rate limited';
+        return `#${i} ${kind} (429, ${secondsLeft(cooldownUntil.get(i))}s left)`;
+      }
+      return `#${i} paced`;
+    })
+    .join(', ');
 }
 
 function requestTimeoutMs() {
@@ -317,8 +340,9 @@ async function embedBatchWithRotation(batch, apiKeys, kind) {
         continue;
       }
       if (res.status === 429) {
-        const seconds = isDailyQuota(body) ? secondsUntilQuotaReset() : parseRetryDelaySeconds(body);
-        setCooldown(keyIndex, seconds);
+        const daily = isDailyQuota(body);
+        const seconds = daily ? secondsUntilQuotaReset() : parseRetryDelaySeconds(body);
+        setCooldown(keyIndex, seconds, daily);
         rateLimitErr = err;
         continue;
       }
@@ -331,7 +355,10 @@ async function embedBatchWithRotation(batch, apiKeys, kind) {
       await sleep(minPaceMs + WAIT_PADDING_MS);
       continue;
     }
-    throw rateLimitErr || lastErr;
+    // Report every key's state, first in the message: scan notes truncate it.
+    const failure = rateLimitErr || lastErr;
+    failure.message = `Gemini keys unusable: ${describeKeys(apiKeys)}. ${failure.message}`;
+    throw failure;
   }
 }
 

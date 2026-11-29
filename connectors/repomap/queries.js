@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------
 // connectors/repomap/queries.js — read-side of map.query, run directly
-// against Neon from madmcp (no Railway worker hop). Ported from
+// against Neon from madmcp (no Render worker hop). Ported from
 // worker/src/query/index.js -- keep the two in sync if the schema or query
 // logic changes; worker/src/query/index.js remains the copy the worker
 // itself uses for anything internal to it, this one is madmcp's own.

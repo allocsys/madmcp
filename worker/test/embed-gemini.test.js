@@ -50,6 +50,30 @@ describe('embedTexts', () => {
     globalThis.fetch = originalFetch;
   });
 
+  test('the all-keys-failed error lists every key state first, without key values', async () => {
+    process.env.GEMINI_API_KEYS = 'secret-a,secret-b,secret-c';
+    const responses = {
+      'secret-a': { status: 401, body: 'bad key' },
+      'secret-b': { status: 429, body: 'Quota exceeded: requests per day' },
+      'secret-c': { status: 429, body: 'Please retry in 600s' },
+    };
+    globalThis.fetch = async (_url, options) => {
+      const { status, body } = responses[options.headers['x-goog-api-key']];
+      return { ok: false, status, text: async () => body };
+    };
+
+    const expected = /^Gemini keys unusable: #0 rejected \(401\), #1 daily quota \(429, \d+s left\), #2 rate limited \(429, \d+s left\)\. /;
+    // First call hits the API; the second is served from recorded state.
+    for (let call = 0; call < 2; call++) {
+      await assert.rejects(embedTexts(['hello']), (err) => {
+        assert.match(err.message, expected);
+        assert.equal(err.status, 429);
+        assert.doesNotMatch(err.message, /secret-/);
+        return true;
+      });
+    }
+  });
+
   test('returns empty array immediately for empty input without calling fetch', async () => {
     let fetchCalled = false;
     globalThis.fetch = async () => {
