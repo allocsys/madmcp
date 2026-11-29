@@ -1,4 +1,4 @@
-// Embeds chunk text via the Gemini API (gemini-embedding-001), replacing
+// Embeds chunk text via the Gemini API (gemini-embedding-2), replacing
 // the previous OpenAI text-embedding-3-small integration. Uses plain
 // fetch (Node 20 ships a global fetch) rather than a new SDK dependency.
 //
@@ -21,7 +21,15 @@
 // scaled to multiple replicas, since cooldown state wouldn't be shared
 // across them.
 
-const MODEL = 'gemini-embedding-001';
+const MODEL = 'gemini-embedding-2';
+// gemini-embedding-2 has no task_type: the task goes in the text itself.
+// Documents: "title: none | text: ..."; queries: "task: code retrieval | query: ...".
+// MUST stay in lockstep with connectors/repomap/embed.js.
+const QUERY_PREFIX = 'task: code retrieval | query: ';
+const DOC_PREFIX = 'title: none | text: ';
+function formatText(text, kind) {
+  return (kind === 'query' ? QUERY_PREFIX : DOC_PREFIX) + text;
+}
 const OUTPUT_DIMENSIONALITY = 1536;
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 // Gemini's batchEmbedContents caps at 100 requests per call.
@@ -110,7 +118,7 @@ function setCooldown(keyIndex, seconds) {
 // (5xx, network error) is NOT key-rotation-shaped: it throws immediately
 // rather than burning through the remaining keys on an error that isn't
 // going to be fixed by switching credentials.
-async function embedBatchWithRotation(batch, apiKeys) {
+async function embedBatchWithRotation(batch, apiKeys, kind) {
   const startOffset = keyRotationCounter++ % apiKeys.length;
   let lastErr;
 
@@ -135,7 +143,7 @@ async function embedBatchWithRotation(batch, apiKeys) {
       body: JSON.stringify({
         requests: batch.map((text) => ({
           model: `models/${MODEL}`,
-          content: { parts: [{ text }] },
+          content: { parts: [{ text: formatText(text, kind) }] },
           outputDimensionality: OUTPUT_DIMENSIONALITY,
         })),
       }),
@@ -181,10 +189,10 @@ function shortestCooldownMs(apiKeys) {
 // for the soonest cooldown to end and retries instead of failing the batch
 // right away. Non-429 errors, and cooldowns longer than
 // MAX_COOLDOWN_WAIT_SECONDS, still throw immediately.
-async function embedBatchWithWait(batch, apiKeys) {
+async function embedBatchWithWait(batch, apiKeys, kind) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await embedBatchWithRotation(batch, apiKeys);
+      return await embedBatchWithRotation(batch, apiKeys, kind);
     } catch (err) {
       if (err.status !== 429 || attempt >= MAX_RATE_LIMIT_RETRIES) throw err;
       const waitMs = shortestCooldownMs(apiKeys);
@@ -197,7 +205,8 @@ async function embedBatchWithWait(batch, apiKeys) {
 // Embeds a list of chunk texts and returns embeddings in the same order as
 // the input (so callers can zip results back onto their chunk objects by
 // index). Returns [] for an empty input without making a network call.
-export async function embedTexts(texts) {
+// kind: 'document' (default, chunks/pages) or 'query' (search queries).
+export async function embedTexts(texts, { kind = 'document' } = {}) {
   if (!texts.length) return [];
 
   const apiKeys = getApiKeys();
@@ -205,7 +214,7 @@ export async function embedTexts(texts) {
 
   for (let i = 0; i < texts.length; i += BATCH_SIZE) {
     const batch = texts.slice(i, i + BATCH_SIZE);
-    const batchEmbeddings = await embedBatchWithWait(batch, apiKeys);
+    const batchEmbeddings = await embedBatchWithWait(batch, apiKeys, kind);
     for (let j = 0; j < batchEmbeddings.length; j++) {
       embeddings[i + j] = batchEmbeddings[j];
     }

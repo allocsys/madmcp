@@ -165,7 +165,7 @@ CREATE INDEX IF NOT EXISTS idx_chunks_repo ON chunks (repo_id);
 CREATE TABLE IF NOT EXISTS notion_page_embeddings (
   page_id       TEXT PRIMARY KEY,      -- Notion page UUID (as returned by the Notion API, dashes included)
   content_hash  TEXT NOT NULL,         -- sha256 of the text that was embedded (title + body) -- skip re-embedding on a no-op update, same pattern as files.content_hash
-  embedding     vector(1536),          -- gemini-embedding-001, Matryoshka-truncated to 1536 dims -- same model/dimension as chunks.embedding above, see worker/src/embed/gemini.js
+  embedding     vector(1536),          -- gemini-embedding-2, Matryoshka-truncated to 1536 dims -- same model/dimension as chunks.embedding above, see worker/src/embed/gemini.js
   updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- ivfflat needs ANALYZE after bulk load; skip until this table has

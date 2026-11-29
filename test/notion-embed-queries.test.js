@@ -98,7 +98,7 @@ describe("connectors/notion/embed_queries.js", () => {
       const { findSimilarPages } = await import("../connectors/notion/embed_queries.js");
       const result = await findSimilarPages("Job Requirement: Liliana Model", { maxDistance: 0.2, limit: 5 });
 
-      expect(embedQuery).toHaveBeenCalledWith("Job Requirement: Liliana Model");
+      expect(embedQuery).toHaveBeenCalledWith("Job Requirement: Liliana Model", "search result");
       const [sql, params] = query.mock.calls[0];
       expect(sql).toMatch(/FROM notion_page_embeddings/);
       expect(params[1]).toBe(0.2); // maxDistance
