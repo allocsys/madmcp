@@ -31,6 +31,18 @@ export async function getUnindexedFileCount(repoId) {
   return rows[0]?.n ?? 0;
 }
 
+// Most recent scan activity for a repo (finish time, else start, else enqueue
+// time of the latest job). A queued or running job counts as recent activity,
+// so the unindexed-files retry in getFreshness never stacks a second scan on
+// top of one that is still in flight. null when the repo has no scan jobs.
+export async function getLastScanActivityAt(repoId) {
+  const { rows } = await query(
+    `SELECT MAX(COALESCE(finished_at, started_at, created_at)) AS at FROM scan_jobs WHERE repo_id = $1`,
+    [repoId]
+  );
+  return rows[0]?.at ?? null;
+}
+
 // Semantic search: embeds `text`, returns the top-K most similar chunks in
 // the repo ordered by cosine distance (pgvector's <=> operator).
 export async function queryChunksDb({ owner, repo, query: text, topK = 10 }) {

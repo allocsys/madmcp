@@ -35,6 +35,7 @@ vi.mock("../connectors/repomap/queries.js", () => ({
   queryGraphDb: vi.fn(),
   getRepoRow: vi.fn(),
   getUnindexedFileCount: vi.fn(),
+  getLastScanActivityAt: vi.fn(),
 }));
 
 // ensureFresh()'s HEAD-sha check goes through githubRequest, not raw fetch --
@@ -333,6 +334,65 @@ describe("connectors/repomap/client.js", () => {
         expect(result.unindexedFiles).toBe(0);
       });
 
+      it("flags retryDue when HEAD is unchanged, files are unindexed and the last scan activity is past the cooldown", async () => {
+        const { getRepoRow, getUnindexedFileCount, getLastScanActivityAt } = await import("../connectors/repomap/queries.js");
+        const { githubRequest } = await import("../connectors/github/client.js");
+        getRepoRow.mockResolvedValueOnce({ id: 5, last_scanned_commit: "abc123", default_ref: "main" });
+        githubRequest.mockResolvedValueOnce({ object: { sha: "abc123" } });
+        getUnindexedFileCount.mockResolvedValueOnce(142);
+        getLastScanActivityAt.mockResolvedValueOnce(new Date(Date.now() - 60 * 60 * 1000));
+
+        const { getFreshness } = await import("../connectors/repomap/client.js");
+        const result = await getFreshness({ owner: "allocsys", repo: "widgets" });
+
+        expect(getLastScanActivityAt).toHaveBeenCalledWith(5);
+        expect(result.fresh).toBe(true);
+        expect(result.retryDue).toBe(true);
+      });
+
+      it("does not flag retryDue inside the cooldown", async () => {
+        const { getRepoRow, getUnindexedFileCount, getLastScanActivityAt } = await import("../connectors/repomap/queries.js");
+        const { githubRequest } = await import("../connectors/github/client.js");
+        getRepoRow.mockResolvedValueOnce({ id: 5, last_scanned_commit: "abc123", default_ref: "main" });
+        githubRequest.mockResolvedValueOnce({ object: { sha: "abc123" } });
+        getUnindexedFileCount.mockResolvedValueOnce(3);
+        getLastScanActivityAt.mockResolvedValueOnce(new Date(Date.now() - 60 * 1000));
+
+        const { getFreshness } = await import("../connectors/repomap/client.js");
+        const result = await getFreshness({ owner: "allocsys", repo: "widgets" });
+
+        expect(result.retryDue).toBeUndefined();
+      });
+
+      it("does not look up scan activity when nothing is unindexed", async () => {
+        const { getRepoRow, getUnindexedFileCount, getLastScanActivityAt } = await import("../connectors/repomap/queries.js");
+        const { githubRequest } = await import("../connectors/github/client.js");
+        getRepoRow.mockResolvedValueOnce({ id: 5, last_scanned_commit: "abc123", default_ref: "main" });
+        githubRequest.mockResolvedValueOnce({ object: { sha: "abc123" } });
+        getUnindexedFileCount.mockResolvedValueOnce(0);
+
+        const { getFreshness } = await import("../connectors/repomap/client.js");
+        const result = await getFreshness({ owner: "allocsys", repo: "widgets" });
+
+        expect(getLastScanActivityAt).not.toHaveBeenCalled();
+        expect(result.retryDue).toBeUndefined();
+      });
+
+      it("a failing scan-activity lookup means no automatic retry, and does not break the check", async () => {
+        const { getRepoRow, getUnindexedFileCount, getLastScanActivityAt } = await import("../connectors/repomap/queries.js");
+        const { githubRequest } = await import("../connectors/github/client.js");
+        getRepoRow.mockResolvedValueOnce({ id: 5, last_scanned_commit: "abc123", default_ref: "main" });
+        githubRequest.mockResolvedValueOnce({ object: { sha: "abc123" } });
+        getUnindexedFileCount.mockResolvedValueOnce(3);
+        getLastScanActivityAt.mockRejectedValueOnce(new Error("permission denied for table scan_jobs"));
+
+        const { getFreshness } = await import("../connectors/repomap/client.js");
+        const result = await getFreshness({ owner: "allocsys", repo: "widgets" });
+
+        expect(result.fresh).toBe(true);
+        expect(result.retryDue).toBeUndefined();
+      });
+
       it("propagates a failure fetching HEAD sha (unlike ensureFresh, which swallows it)", async () => {
         const { getRepoRow } = await import("../connectors/repomap/queries.js");
         const { githubRequest } = await import("../connectors/github/client.js");
@@ -495,5 +555,34 @@ describe("connectors/repomap/client.js", () => {
       const { getScanStatus } = await import("../connectors/repomap/client.js");
       await expect(getScanStatus("1")).rejects.toThrow(/Bad Gateway|502/);
     });
+  });
+});
+
+describe("isRetryDue (pure)", () => {
+  const NOW = Date.parse("2026-11-29T12:00:00Z");
+  const ago = (ms) => new Date(NOW - ms);
+  const base = { fresh: true, unindexedFiles: 2, lastActivityAt: ago(20 * 60 * 1000), now: NOW };
+
+  it("is due once the cooldown has passed", async () => {
+    const { isRetryDue } = await import("../connectors/repomap/client.js");
+    expect(isRetryDue(base)).toBe(true);
+  });
+
+  it("is due exactly at the cooldown boundary", async () => {
+    const { isRetryDue, RETRY_COOLDOWN_MS } = await import("../connectors/repomap/client.js");
+    expect(isRetryDue({ ...base, lastActivityAt: ago(RETRY_COOLDOWN_MS) })).toBe(true);
+  });
+
+  it("is not due inside the cooldown", async () => {
+    const { isRetryDue } = await import("../connectors/repomap/client.js");
+    expect(isRetryDue({ ...base, lastActivityAt: ago(5 * 60 * 1000) })).toBe(false);
+  });
+
+  it("is not due when HEAD changed (the normal stale path handles that), nothing is unindexed, or activity is unknown/invalid", async () => {
+    const { isRetryDue } = await import("../connectors/repomap/client.js");
+    expect(isRetryDue({ ...base, fresh: false })).toBe(false);
+    expect(isRetryDue({ ...base, unindexedFiles: 0 })).toBe(false);
+    expect(isRetryDue({ ...base, lastActivityAt: null })).toBe(false);
+    expect(isRetryDue({ ...base, lastActivityAt: "not a date" })).toBe(false);
   });
 });

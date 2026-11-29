@@ -42,7 +42,7 @@ function describeScanProblems(error) {
 function unindexedNote(status) {
   const n = status?.unindexedFiles;
   if (!n) return "";
-  return `WARNING: ${n} file${n === 1 ? " is" : "s are"} not fully indexed (pass 2 failed in an earlier scan; retried on the next scan), so results may be incomplete.`;
+  return `WARNING: ${n} file${n === 1 ? " is" : "s are"} not fully indexed (pass 2 failed in an earlier scan), so results may be incomplete. They are retried automatically on a map call once ~15 min have passed since the last scan, or right away with force: true.`;
 }
 
 function jobLine(job) {
@@ -92,6 +92,7 @@ export function register(server) {
     "DOES: One-stop tool for the repo code map -- checks whether `repo` is freshly scanned, scans it if not (blocking, with a progress readout, up to ~45s per call), and optionally runs a query once fresh.\n" +
     "MODES: pass just `repo` to check/refresh status only. Add `mode: \"search\"` + `query`, or `mode: \"graph\"` + `symbol`/`file`, to also run a query against the now-fresh graph.\n" +
     "LONG SCANS: a brand-new large repo may not finish inside one call's budget -- the response includes a jobId and current progress; call `map` again with that jobId to keep polling (same args resume where they left off).\n" +
+    "RETRY: a repo whose HEAD is unchanged but has not-fully-indexed files (e.g. Gemini 429s) is rescanned automatically once ~15 min have passed since its last scan; pass `force: true` to rescan right away (no-op if nothing changed and nothing is unindexed).\n" +
     "RULE: never loop this tool tightly to force progress -- each call already waits up to ~45s internally. Space repeat calls out.",
     {
       owner:     z.string().optional().describe(`Repository owner. Defaults to "${DEFAULT_OWNER}" if omitted.`),
@@ -105,8 +106,9 @@ export function register(server) {
       file:      z.string().optional().describe("graph mode: file path to start from -- required for importers/imports, or usable in place of symbol to mean \"all symbols in this file\"."),
       direction: z.enum(["callers", "callees", "importers", "imports"]).optional().describe("graph mode: which edges to walk (default: callees)."),
       depth:     z.number().optional().describe("graph mode: how many hops to walk (default 1, max 5)."),
+      force:     z.boolean().optional().describe("Rescan even if HEAD is unchanged since the last scan (retries files that failed indexing)."),
     },
-    async ({ owner = DEFAULT_OWNER, repo, ref, jobId, mode, query, topK, symbol, file, direction, depth }) => {
+    async ({ owner = DEFAULT_OWNER, repo, ref, jobId, mode, query, topK, symbol, file, direction, depth, force }) => {
       try {
         // --- resuming a scan already in progress ---
         if (jobId) {
@@ -136,7 +138,7 @@ export function register(server) {
         // --- freshness gate ---
         const status = await getFreshness({ owner, repo, ref });
 
-        if (status.scanned && status.fresh) {
+        if (!force && status.scanned && status.fresh && !status.retryDue) {
           const note = unindexedNote(status);
           if (!mode) {
             const upToDate = `${owner}/${repo} is up to date (commit ${status.lastScannedCommit}). Pass mode: "search" or "graph" to query it.`;
@@ -151,9 +153,17 @@ export function register(server) {
         const branch = status.scanned ? status.branch : ref;
         const job0 = await startScan({ owner, repo, ref: branch });
         const finalJob = await pollToBudget(job0.jobId);
-        const header = status.scanned
-          ? `${owner}/${repo} was stale -- rescanning.`
-          : `${owner}/${repo} has never been scanned -- scanning now.`;
+        let header;
+        if (!status.scanned) {
+          header = `${owner}/${repo} has never been scanned -- scanning now.`;
+        } else if (status.fresh) {
+          // HEAD unchanged: either an explicit force or the unindexed-files retry
+          header = force
+            ? `${owner}/${repo} rescan forced (HEAD unchanged).`
+            : `${owner}/${repo} has ${status.unindexedFiles} file${status.unindexedFiles === 1 ? "" : "s"} not fully indexed -- retrying.`;
+        } else {
+          header = `${owner}/${repo} was stale -- rescanning.`;
+        }
         const progress = `${header}\n${jobLine(finalJob)}`;
 
         if (finalJob.status !== "done") {

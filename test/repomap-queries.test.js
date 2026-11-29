@@ -45,6 +45,28 @@ describe("connectors/repomap/queries.js", () => {
     });
   });
 
+  describe("getLastScanActivityAt", () => {
+    it("returns the latest scan job activity time for the repo", async () => {
+      const { query } = await import("../connectors/repomap/db.js");
+      const at = new Date("2026-11-29T10:00:00Z");
+      query.mockResolvedValueOnce({ rows: [{ at }] });
+
+      const { getLastScanActivityAt } = await import("../connectors/repomap/queries.js");
+      expect(await getLastScanActivityAt(7)).toBe(at);
+      const [sql, params] = query.mock.calls[0];
+      expect(sql).toMatch(/FROM scan_jobs WHERE repo_id = \$1/);
+      expect(params).toEqual([7]);
+    });
+
+    it("returns null when the repo has no scan jobs", async () => {
+      const { query } = await import("../connectors/repomap/db.js");
+      query.mockResolvedValueOnce({ rows: [{ at: null }] });
+
+      const { getLastScanActivityAt } = await import("../connectors/repomap/queries.js");
+      expect(await getLastScanActivityAt(7)).toBeNull();
+    });
+  });
+
   describe("queryChunksDb", () => {
     it("throws if owner or repo is missing", async () => {
       const { queryChunksDb } = await import("../connectors/repomap/queries.js");

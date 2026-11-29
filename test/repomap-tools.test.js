@@ -202,6 +202,37 @@ describe("connectors/repomap/tools.js", () => {
       expect(result.content[0].text).toContain("No results.");
     });
 
+    it("fresh HEAD but retryDue: rescans and says how many files are being retried", async () => {
+      getFreshness.mockResolvedValueOnce({ scanned: true, fresh: true, lastScannedCommit: "abc123", branch: "main", unindexedFiles: 142, retryDue: true });
+      startScan.mockResolvedValueOnce({ jobId: "job-9", status: "queued" });
+      getScanStatus.mockResolvedValueOnce({ status: "done", files_scanned: 429, files_changed: 142, chunks_embedded: 300 });
+
+      const result = await map({ repo: "widgets" });
+
+      expect(startScan).toHaveBeenCalledWith({ owner: "allocsys", repo: "widgets", ref: "main" });
+      expect(result.content[0].text).toMatch(/allocsys\/widgets has 142 files not fully indexed -- retrying\./);
+    });
+
+    it("fresh HEAD, unindexed files but not retryDue (inside cooldown): no scan, just the warning", async () => {
+      getFreshness.mockResolvedValueOnce({ scanned: true, fresh: true, lastScannedCommit: "abc123", branch: "main", unindexedFiles: 3 });
+
+      const result = await map({ repo: "widgets" });
+
+      expect(startScan).not.toHaveBeenCalled();
+      expect(result.content[0].text).toContain("WARNING: 3 files are not fully indexed");
+    });
+
+    it("force: true rescans even though HEAD is unchanged", async () => {
+      getFreshness.mockResolvedValueOnce({ scanned: true, fresh: true, lastScannedCommit: "abc123", branch: "main", unindexedFiles: 0 });
+      startScan.mockResolvedValueOnce({ jobId: "job-10", status: "queued" });
+      getScanStatus.mockResolvedValueOnce({ status: "done", files_scanned: 5, files_changed: 0, chunks_embedded: 0 });
+
+      const result = await map({ repo: "widgets", force: true });
+
+      expect(startScan).toHaveBeenCalledWith({ owner: "allocsys", repo: "widgets", ref: "main" });
+      expect(result.content[0].text).toMatch(/allocsys\/widgets rescan forced \(HEAD unchanged\)\./);
+    });
+
     it("scan does not finish in budget, no mode: tells the caller to resume with jobId", async () => {
       getFreshness.mockResolvedValueOnce({ scanned: false });
       startScan.mockResolvedValueOnce({ jobId: "job-8", status: "queued" });

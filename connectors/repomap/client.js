@@ -16,7 +16,7 @@
 import { REPO_MAP_WORKER_URL, REPO_MAP_SHARED_SECRET, DEFAULT_OWNER } from "../../config.js";
 import { getCloneToken } from "../github/app_auth.js";
 import { githubRequest } from "../github/client.js";
-import { queryChunksDb, queryGraphDb, getRepoRow, getUnindexedFileCount } from "./queries.js";
+import { queryChunksDb, queryGraphDb, getRepoRow, getUnindexedFileCount, getLastScanActivityAt } from "./queries.js";
 
 function assertConfigured() {
   if (!REPO_MAP_WORKER_URL) throw new Error("REPO_MAP_WORKER_URL is not set -- the repo_map worker hasn't been deployed/configured yet.");
@@ -82,6 +82,20 @@ export async function getScanStatus(jobId) {
   return workerRequest(`/status/${encodeURIComponent(jobId)}`);
 }
 
+// How long after the last scan activity a repo with not-fully-indexed files is
+// considered due for an automatic retry. Long enough that a 429 quota window
+// can ease, short enough that failures don't linger; also stops every `map`
+// call from re-triggering a scan while the API is still rejecting requests.
+export const RETRY_COOLDOWN_MS = 15 * 60 * 1000;
+
+// Pure: is a HEAD-fresh repo with unindexed files due for a retry scan?
+export function isRetryDue({ fresh, unindexedFiles, lastActivityAt, now = Date.now(), cooldownMs = RETRY_COOLDOWN_MS }) {
+  if (!fresh || !unindexedFiles || !lastActivityAt) return false;
+  const at = new Date(lastActivityAt).getTime();
+  if (Number.isNaN(at)) return false;
+  return now - at >= cooldownMs;
+}
+
 // Pure freshness check (no side effects): compares the repo's current HEAD
 // sha (for `ref`, or the repo's own default_ref if `ref` is omitted) against
 // repos.last_scanned_commit. Exported so callers (the `map` tool) can decide
@@ -110,13 +124,26 @@ export async function getFreshness({ owner = DEFAULT_OWNER, repo, ref }) {
   } catch {
     unindexedFiles = 0;
   }
+  const fresh = !!headSha && headSha === repoRow.last_scanned_commit;
+  // HEAD unchanged but some files never finished pass 2 (e.g. Gemini 429s):
+  // nothing else would ever retry them, so flag the repo for a rescan once the
+  // cooldown has passed. Soft-fail: no activity time means no automatic retry.
+  let retryDue = false;
+  if (fresh && unindexedFiles > 0) {
+    try {
+      retryDue = isRetryDue({ fresh, unindexedFiles, lastActivityAt: await getLastScanActivityAt(repoRow.id) });
+    } catch {
+      retryDue = false;
+    }
+  }
   return {
     scanned: true,
-    fresh: !!headSha && headSha === repoRow.last_scanned_commit,
+    fresh,
     headSha,
     lastScannedCommit: repoRow.last_scanned_commit,
     branch,
     unindexedFiles,
+    ...(retryDue ? { retryDue: true } : {}),
   };
 }
 
