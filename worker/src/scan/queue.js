@@ -29,6 +29,7 @@ import {
   markFileIndexed,
   setJobFilesTotal,
   incrementJobFilesDone,
+  failOrphanedJobs,
 } from '../db/queries.js';
 
 // RAILWAY_REPLICA_ID identifies a specific running instance; falls back to
@@ -38,6 +39,10 @@ import {
 // comes from SELECT ... FOR UPDATE SKIP LOCKED, not from this being unique.
 const WORKER_ID = `${process.env.RAILWAY_REPLICA_ID || process.env.RAILWAY_DEPLOYMENT_ID || 'local'}-${randomUUID().slice(0, 8)}`;
 const POLL_INTERVAL_MS = 5000;
+// A 'running' job claimed by another worker id with no progress for this long
+// is orphaned (its process restarted) -- see failOrphanedJobs. Matches map's
+// stall warning.
+const ORPHAN_STALE_SECONDS = 300;
 
 // How many files pass 1 (parse + symbols) and pass 2 (edges, chunk inserts)
 // work on at once. Kept small: each in-flight file holds a DB connection, and
@@ -262,10 +267,24 @@ async function processJob(job) {
   }
 }
 
+// Fails 'running' jobs left behind by a dead worker process (a restart mid-scan
+// leaves them 'running' forever). Never throws: it runs on a timer.
+async function sweepOrphanedJobs() {
+  try {
+    const ids = await failOrphanedJobs({ workerId: WORKER_ID, staleSeconds: ORPHAN_STALE_SECONDS });
+    if (ids.length) console.warn(`repo-map worker: failed orphaned scan job(s) ${ids.join(', ')} (no progress for ${ORPHAN_STALE_SECONDS}s; worker restarted mid-scan)`);
+  } catch (err) {
+    console.error('repo-map worker orphan sweep error:', err);
+  }
+}
+
 // Recover any jobs left `queued` across a restart, and keep polling so a job
 // enqueued without a fresh runLoop() kick (shouldn't normally happen, but
-// cheap insurance) doesn't sit stuck.
+// cheap insurance) doesn't sit stuck. Orphaned 'running' jobs are failed on
+// the same tick so map stops reporting them as running.
+sweepOrphanedJobs();
 runLoop().catch((err) => console.error('repo-map worker loop error:', err));
 setInterval(() => {
+  sweepOrphanedJobs();
   runLoop().catch((err) => console.error('repo-map worker loop error:', err));
 }, POLL_INTERVAL_MS);
