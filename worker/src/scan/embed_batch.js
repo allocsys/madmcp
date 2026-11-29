@@ -65,3 +65,18 @@ export async function embedFileChunks(items, embed = embedTexts) {
   }
   return results;
 }
+
+// Decides whether pass 2 should stop after a window. windowStart is the index
+// of the window's first file, windowSize the window length, total the number
+// of files in pass 2. Returns null to keep going, or
+// { message, notAttempted, note } to stop: note is the line for scan_jobs.error.
+export function planEarlyStop(embedded, { windowStart, windowSize, total }) {
+  const keyFailure = findKeyLevelFailure(embedded);
+  if (!keyFailure) return null;
+  const notAttempted = Math.max(0, total - (windowStart + windowSize));
+  return {
+    message: keyFailure.message,
+    notAttempted,
+    note: `stopped early: Gemini keys unavailable (${keyFailure.message.slice(0, 200)}); ${notAttempted} more file(s) not attempted, will retry next scan`,
+  };
+}

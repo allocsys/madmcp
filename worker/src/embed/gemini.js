@@ -68,8 +68,8 @@ const PACE_WINDOW_MS = 60000;
 const MAX_PACE_WAITS = 20;
 // Google resets daily quotas at midnight Pacific time.
 const QUOTA_RESET_TIME_ZONE = 'America/Los_Angeles';
-// Matches a per-day quota in a 429 body (quotaId like "...PerDay...", or text).
-const DAILY_QUOTA_RE = /per[\s_-]?day|daily/i;
+// Matches a per-day quota id, e.g. "EmbedContentRequestsPerDayPerProjectPerModel-FreeTier".
+const DAILY_QUOTA_RE = /per[\s_-]?day/i;
 
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let sleep = defaultSleep;
@@ -104,6 +104,21 @@ function parseRetryDelaySeconds(message) {
   const text = message || '';
   const match = /retry in ([\d.]+)\s*s/i.exec(text) || /"retryDelay"\s*:\s*"([\d.]+)s"/i.exec(text);
   return match ? Math.ceil(parseFloat(match[1])) : null;
+}
+
+// True when a 429 body says a per-day quota was hit. Real Gemini 429s carry a
+// google.rpc.QuotaFailure whose violations list each exceeded quotaId (a
+// free-tier embedding 429 can list PerMinute and PerDay ids together; any
+// PerDay id means waiting for the reset is the only fix). Falls back to a
+// text match when the body isn't JSON or has no violations.
+function isDailyQuota(body) {
+  try {
+    const ids = (JSON.parse(body)?.error?.details || []).flatMap((d) => (d?.violations || []).map((v) => String(v?.quotaId || '')));
+    if (ids.length) return ids.some((id) => DAILY_QUOTA_RE.test(id));
+  } catch {
+    // not JSON: fall through to the text match
+  }
+  return DAILY_QUOTA_RE.test(body || '');
 }
 
 // Seconds until the daily quota resets (midnight Pacific) plus a 60s margin.
@@ -302,7 +317,7 @@ async function embedBatchWithRotation(batch, apiKeys, kind) {
         continue;
       }
       if (res.status === 429) {
-        const seconds = DAILY_QUOTA_RE.test(body) ? secondsUntilQuotaReset() : parseRetryDelaySeconds(body);
+        const seconds = isDailyQuota(body) ? secondsUntilQuotaReset() : parseRetryDelaySeconds(body);
         setCooldown(keyIndex, seconds);
         rateLimitErr = err;
         continue;

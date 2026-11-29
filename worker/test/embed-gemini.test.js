@@ -343,20 +343,34 @@ describe('embedTexts', () => {
     assert.equal(fetchCalls, 4);
   });
 
-  test('a per-day quota 429 cools the key until the quota reset (no retry hint)', async () => {
-    const dailyBody = JSON.stringify({
-      error: {
-        code: 429,
-        message: 'You exceeded your current quota, please check your plan and billing details.',
-        status: 'RESOURCE_EXHAUSTED',
-        details: [
-          {
-            '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
-            violations: [{ quotaId: 'EmbedContentRequestsPerDayPerProjectPerModel-FreeTier' }],
-          },
-        ],
-      },
-    });
+  // Shape of a real free-tier embedding 429 (google.rpc.QuotaFailure listing
+  // PerMinute AND PerDay quota ids together), as reported on the Gemini forum.
+  const REAL_DAILY_BODY = JSON.stringify({
+    error: {
+      code: 429,
+      message:
+        'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://ai.google.dev/gemini-api/docs/rate-limits.\n* Quota exceeded for metric: generativelanguage.googleapis.com/embed_content_free_tier_requests, limit: 0',
+      status: 'RESOURCE_EXHAUSTED',
+      details: [
+        {
+          '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+          violations: [
+            {
+              quotaMetric: 'generativelanguage.googleapis.com/embed_content_free_tier_requests',
+              quotaId: 'EmbedContentRequestsPerMinutePerProjectPerModel-FreeTier',
+            },
+            {
+              quotaMetric: 'generativelanguage.googleapis.com/embed_content_free_tier_requests',
+              quotaId: 'EmbedContentRequestsPerDayPerProjectPerModel-FreeTier',
+            },
+          ],
+        },
+        { '@type': 'type.googleapis.com/google.rpc.Help', links: [{ description: 'Learn more about Gemini API quotas' }] },
+      ],
+    },
+  });
+
+  test('a per-day quota 429 cools the key until the quota reset (real body shape)', async () => {
     let fetchCalls = 0;
     let slept = false;
     __setSleepForTests(async () => {
@@ -364,7 +378,7 @@ describe('embedTexts', () => {
     });
     globalThis.fetch = async () => {
       fetchCalls++;
-      return { ok: false, status: 429, text: async () => dailyBody };
+      return { ok: false, status: 429, text: async () => REAL_DAILY_BODY };
     };
 
     await assert.rejects(async () => await embedTexts(['x']), /429/);
@@ -372,6 +386,89 @@ describe('embedTexts', () => {
     assert.equal(slept, false); // far beyond the wait cap: fail fast
 
     // The key is now cooling for hours, not the 60s default: no new request.
+    await assert.rejects(async () => await embedTexts(['x']), (err) => err.status === 429);
+    assert.equal(fetchCalls, 1);
+  });
+
+  test('a daily quota wins even when the body also carries a short retry hint', async () => {
+    const body = REAL_DAILY_BODY.replace('limit: 0', 'limit: 50\\nPlease retry in 11.6s.');
+    let fetchCalls = 0;
+    let slept = false;
+    __setSleepForTests(async () => {
+      slept = true;
+    });
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      return { ok: false, status: 429, text: async () => body };
+    };
+    await assert.rejects(async () => await embedTexts(['x']), /429/);
+    assert.equal(slept, false); // not treated as an 11s wait
+    await assert.rejects(async () => await embedTexts(['x']), (err) => err.status === 429);
+    assert.equal(fetchCalls, 1);
+  });
+
+  test('a per-minute-only 429 is NOT treated as a daily quota', async () => {
+    const minuteBody = JSON.stringify({
+      error: {
+        code: 429,
+        message: 'You exceeded your current quota. Please retry in 9s.',
+        status: 'RESOURCE_EXHAUSTED',
+        details: [
+          {
+            '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+            violations: [{ quotaId: 'EmbedContentRequestsPerMinutePerProjectPerModel-FreeTier' }],
+          },
+        ],
+      },
+    });
+    const sleeps = [];
+    __setSleepForTests(async (ms) => {
+      sleeps.push(ms);
+      __resetRotationStateForTests();
+    });
+    let fetchCalls = 0;
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      if (fetchCalls === 1) return { ok: false, status: 429, text: async () => minuteBody };
+      return { ok: true, status: 200, json: async () => ({ embeddings: [{ values: [4, 4] }] }) };
+    };
+    assert.deepEqual(await embedTexts(['x']), [[4, 4]]);
+    assert.equal(sleeps.length, 1);
+    assert.ok(sleeps[0] >= 9000 && sleeps[0] <= 10000);
+  });
+
+  test('a Vertex-style 429 without quota ids falls back to the default cooldown', async () => {
+    const vertexBody = JSON.stringify({
+      error: {
+        code: 429,
+        message: 'Quota exceeded for aiplatform.googleapis.com/global_embed_content_requests_per_minute_per_base_model',
+        status: 'RESOURCE_EXHAUSTED',
+      },
+    });
+    const sleeps = [];
+    __setSleepForTests(async (ms) => {
+      sleeps.push(ms);
+      __resetRotationStateForTests();
+    });
+    let fetchCalls = 0;
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      if (fetchCalls === 1) return { ok: false, status: 429, text: async () => vertexBody };
+      return { ok: true, status: 200, json: async () => ({ embeddings: [{ values: [3, 3] }] }) };
+    };
+    assert.deepEqual(await embedTexts(['x']), [[3, 3]]);
+    // default 60s cooldown is under the 90s wait cap, so it waits once
+    assert.equal(sleeps.length, 1);
+    assert.ok(sleeps[0] >= 59000 && sleeps[0] <= 61000);
+  });
+
+  test('a non-JSON 429 body mentioning a per-day quota is still detected', async () => {
+    let fetchCalls = 0;
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      return { ok: false, status: 429, text: async () => 'RESOURCE_EXHAUSTED: EmbedContentRequestsPerDayPerProjectPerModel exceeded' };
+    };
+    await assert.rejects(async () => await embedTexts(['x']), /429/);
     await assert.rejects(async () => await embedTexts(['x']), (err) => err.status === 429);
     assert.equal(fetchCalls, 1);
   });

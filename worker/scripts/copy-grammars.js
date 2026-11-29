@@ -7,7 +7,7 @@
 // see Dockerfile. tree-sitter-wasms itself is only a build-time dependency;
 // its ~12MB node_modules footprint is removed again once this has run.
 
-import { mkdir, copyFile, rm } from 'node:fs/promises';
+import { mkdir, copyFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
