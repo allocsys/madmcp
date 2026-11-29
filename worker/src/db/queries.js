@@ -61,6 +61,28 @@ export async function incrementJobFilesDone(jobId) {
   await query(`UPDATE scan_jobs SET files_done = files_done + 1, progress_at = now() WHERE id = $1`, [jobId]);
 }
 
+// Fails 'running' jobs that no live process is advancing. A worker restart
+// mid-scan (deploy, crash) leaves its job 'running' forever -- runLoop only
+// claims 'queued' jobs. A job counts as orphaned when it was claimed by another
+// worker id (ids are per process) and has had no progress for staleSeconds
+// (COALESCE covers jobs from before progress_at existed). The failed job leaves
+// repos.last_scanned_commit untouched, so the next map call sees the repo as
+// stale and rescans; already-indexed files are skipped by hash. Returns the
+// failed job ids. queryFn is injectable for tests.
+export async function failOrphanedJobs({ workerId, staleSeconds }, queryFn = query) {
+  const { rows } = await queryFn(
+    `UPDATE scan_jobs
+     SET status = 'failed', finished_at = now(),
+         error = 'worker restarted or stopped mid-scan (no progress for over ' || ($2::int / 60) || ' min); rescan with map force: true'
+     WHERE status = 'running'
+       AND claimed_by IS DISTINCT FROM $1
+       AND COALESCE(progress_at, started_at) < now() - make_interval(secs => $2::int)
+     RETURNING id`,
+    [workerId, staleSeconds]
+  );
+  return rows.map((r) => r.id);
+}
+
 export async function finishScanJob(jobId, { status, error, filesScanned, filesChanged, chunksEmbedded }) {
   await query(
     `UPDATE scan_jobs
