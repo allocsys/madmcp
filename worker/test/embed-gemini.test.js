@@ -8,12 +8,20 @@
 //   - multi-key rotation: 429 cooldown + fallback to next key
 //   - multi-key rotation: bad key (401/403) + fallback to next key
 //   - multi-key rotation: all keys exhausted throws
-//   - non-rotation-shaped error (5xx) throws immediately, no key burned
+//   - dead key (401/403) is skipped by later batches (no wasted request)
+//   - 5xx / network error / timeout: bounded retry with backoff, no key burned
+//   - per-day quota 429 cools the key until the quota reset
+//   - optional per-key pacing (GEMINI_EMBED_RPM) waits instead of sending
 // ---------------------------------------------------------------------------
 
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { embedTexts, __resetRotationStateForTests, __setSleepForTests } from '../src/embed/gemini.js';
+import {
+  embedTexts,
+  secondsUntilQuotaReset,
+  __resetRotationStateForTests,
+  __setSleepForTests,
+} from '../src/embed/gemini.js';
 
 describe('embedTexts', () => {
   const ORIGINAL_KEY = process.env.GEMINI_API_KEY;
@@ -154,7 +162,7 @@ describe('embedTexts', () => {
     assert.deepEqual(calls, ['key-a', 'key-b']);
   });
 
-  test('rotates to the next key on a bad key (401/403) with no cooldown recorded', async () => {
+  test('a bad key (401/403) is marked dead: later calls skip it without a request', async () => {
     process.env.GEMINI_API_KEYS = 'key-a,key-b';
     delete process.env.GEMINI_API_KEY;
 
@@ -173,20 +181,35 @@ describe('embedTexts', () => {
     };
 
     const results = await embedTexts(['only text']);
-
     assert.deepEqual(results, [[2, 2]]);
     assert.deepEqual(calls, ['key-a', 'key-b']);
 
-    // A second, independent call should still be willing to try key-a again
-    // (401/403 records no cooldown, unlike 429) -- confirms bad-key handling
-    // doesn't permanently blacklist a key within the process.
-    const calls2 = [];
-    globalThis.fetch = async (url, options) => {
-      calls2.push(options.headers['x-goog-api-key']);
-      return { ok: true, status: 200, json: async () => ({ embeddings: [{ values: [3, 3] }] }) };
+    // Later calls (whichever key the rotation starts on) must never send to
+    // the dead key-a again.
+    calls.length = 0;
+    await embedTexts(['t1']);
+    await embedTexts(['t2']);
+    await embedTexts(['t3']);
+    assert.equal(calls.length, 3);
+    assert.ok(calls.every((k) => k === 'key-b'), `dead key was retried: ${calls}`);
+  });
+
+  test('throws a 401 without any request once every key is dead', async () => {
+    process.env.GEMINI_API_KEYS = 'key-a,key-b';
+    delete process.env.GEMINI_API_KEY;
+
+    let fetchCalls = 0;
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      return { ok: false, status: 401, text: async () => 'API key not valid' };
     };
-    await embedTexts(['another text']);
-    assert.ok(calls2.includes('key-a') || calls2.includes('key-b'));
+
+    await assert.rejects(async () => await embedTexts(['x']), (err) => err.status === 401);
+    assert.equal(fetchCalls, 2); // each key tried once, then both are dead
+
+    fetchCalls = 0;
+    await assert.rejects(async () => await embedTexts(['x']), (err) => err.status === 401);
+    assert.equal(fetchCalls, 0);
   });
 
   test('throws once all keys are exhausted by 429s', async () => {
@@ -250,13 +273,17 @@ describe('embedTexts', () => {
     assert.equal(slept, false);
   });
 
-  test('a 5xx error on one key throws immediately and does not try the next key', async () => {
+  test('a persistent 5xx is retried with backoff, then throws', async () => {
     process.env.GEMINI_API_KEYS = 'key-a,key-b';
     delete process.env.GEMINI_API_KEY;
 
-    const calls = [];
-    globalThis.fetch = async (url, options) => {
-      calls.push(options.headers['x-goog-api-key']);
+    const sleeps = [];
+    __setSleepForTests(async (ms) => {
+      sleeps.push(ms);
+    });
+    let fetchCalls = 0;
+    globalThis.fetch = async () => {
+      fetchCalls++;
       return { ok: false, status: 503, text: async () => 'Service Unavailable' };
     };
 
@@ -264,8 +291,270 @@ describe('embedTexts', () => {
       async () => await embedTexts(['test']),
       /Gemini embeddings request failed \(503\)/
     );
-    // Only the first (rotated-to) key should have been tried -- a 5xx isn't
-    // key-rotation-shaped, so the remaining key must not be burned on it.
-    assert.equal(calls.length, 1);
+    // 1 attempt + 3 retries; a 5xx must not burn both keys within one attempt.
+    assert.equal(fetchCalls, 4);
+    assert.equal(sleeps.length, 3);
+    assert.ok(sleeps[0] >= 1000 && sleeps[0] < 1500);
+    assert.ok(sleeps[1] >= 2000 && sleeps[1] < 2500);
+    assert.ok(sleeps[2] >= 4000 && sleeps[2] < 4500);
+  });
+
+  test('a transient 503 followed by success returns the embeddings', async () => {
+    let fetchCalls = 0;
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      if (fetchCalls === 1) return { ok: false, status: 503, text: async () => 'busy' };
+      return { ok: true, status: 200, json: async () => ({ embeddings: [{ values: [5, 5] }] }) };
+    };
+
+    assert.deepEqual(await embedTexts(['x']), [[5, 5]]);
+    assert.equal(fetchCalls, 2);
+  });
+
+  test('a network error / timeout is retried, and every request carries an abort signal', async () => {
+    const signals = [];
+    let fetchCalls = 0;
+    globalThis.fetch = async (_url, options) => {
+      signals.push(options.signal);
+      fetchCalls++;
+      if (fetchCalls === 1) {
+        const e = new Error('The operation was aborted due to timeout');
+        e.name = 'TimeoutError';
+        throw e;
+      }
+      return { ok: true, status: 200, json: async () => ({ embeddings: [{ values: [6, 6] }] }) };
+    };
+
+    assert.deepEqual(await embedTexts(['x']), [[6, 6]]);
+    assert.equal(fetchCalls, 2);
+    assert.ok(signals.every((sig) => sig instanceof globalThis.AbortSignal));
+  });
+
+  test('a persistent timeout throws a descriptive error after the retries', async () => {
+    let fetchCalls = 0;
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      const e = new Error('aborted');
+      e.name = 'TimeoutError';
+      throw e;
+    };
+
+    await assert.rejects(async () => await embedTexts(['x']), /timeout after \d+ms/);
+    assert.equal(fetchCalls, 4);
+  });
+
+  // Shape of a real free-tier embedding 429 (google.rpc.QuotaFailure listing
+  // PerMinute AND PerDay quota ids together), as reported on the Gemini forum.
+  const REAL_DAILY_BODY = JSON.stringify({
+    error: {
+      code: 429,
+      message:
+        'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://ai.google.dev/gemini-api/docs/rate-limits.\n* Quota exceeded for metric: generativelanguage.googleapis.com/embed_content_free_tier_requests, limit: 0',
+      status: 'RESOURCE_EXHAUSTED',
+      details: [
+        {
+          '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+          violations: [
+            {
+              quotaMetric: 'generativelanguage.googleapis.com/embed_content_free_tier_requests',
+              quotaId: 'EmbedContentRequestsPerMinutePerProjectPerModel-FreeTier',
+            },
+            {
+              quotaMetric: 'generativelanguage.googleapis.com/embed_content_free_tier_requests',
+              quotaId: 'EmbedContentRequestsPerDayPerProjectPerModel-FreeTier',
+            },
+          ],
+        },
+        { '@type': 'type.googleapis.com/google.rpc.Help', links: [{ description: 'Learn more about Gemini API quotas' }] },
+      ],
+    },
+  });
+
+  test('a per-day quota 429 cools the key until the quota reset (real body shape)', async () => {
+    let fetchCalls = 0;
+    let slept = false;
+    __setSleepForTests(async () => {
+      slept = true;
+    });
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      return { ok: false, status: 429, text: async () => REAL_DAILY_BODY };
+    };
+
+    await assert.rejects(async () => await embedTexts(['x']), /429/);
+    assert.equal(fetchCalls, 1);
+    assert.equal(slept, false); // far beyond the wait cap: fail fast
+
+    // The key is now cooling for hours, not the 60s default: no new request.
+    await assert.rejects(async () => await embedTexts(['x']), (err) => err.status === 429);
+    assert.equal(fetchCalls, 1);
+  });
+
+  test('a daily quota wins even when the body also carries a short retry hint', async () => {
+    const body = REAL_DAILY_BODY.replace('limit: 0', 'limit: 50\\nPlease retry in 11.6s.');
+    let fetchCalls = 0;
+    let slept = false;
+    __setSleepForTests(async () => {
+      slept = true;
+    });
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      return { ok: false, status: 429, text: async () => body };
+    };
+    await assert.rejects(async () => await embedTexts(['x']), /429/);
+    assert.equal(slept, false); // not treated as an 11s wait
+    await assert.rejects(async () => await embedTexts(['x']), (err) => err.status === 429);
+    assert.equal(fetchCalls, 1);
+  });
+
+  test('a per-minute-only 429 is NOT treated as a daily quota', async () => {
+    const minuteBody = JSON.stringify({
+      error: {
+        code: 429,
+        message: 'You exceeded your current quota. Please retry in 9s.',
+        status: 'RESOURCE_EXHAUSTED',
+        details: [
+          {
+            '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+            violations: [{ quotaId: 'EmbedContentRequestsPerMinutePerProjectPerModel-FreeTier' }],
+          },
+        ],
+      },
+    });
+    const sleeps = [];
+    __setSleepForTests(async (ms) => {
+      sleeps.push(ms);
+      __resetRotationStateForTests();
+    });
+    let fetchCalls = 0;
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      if (fetchCalls === 1) return { ok: false, status: 429, text: async () => minuteBody };
+      return { ok: true, status: 200, json: async () => ({ embeddings: [{ values: [4, 4] }] }) };
+    };
+    assert.deepEqual(await embedTexts(['x']), [[4, 4]]);
+    assert.equal(sleeps.length, 1);
+    assert.ok(sleeps[0] >= 9000 && sleeps[0] <= 10000);
+  });
+
+  test('a Vertex-style 429 without quota ids falls back to the default cooldown', async () => {
+    const vertexBody = JSON.stringify({
+      error: {
+        code: 429,
+        message: 'Quota exceeded for aiplatform.googleapis.com/global_embed_content_requests_per_minute_per_base_model',
+        status: 'RESOURCE_EXHAUSTED',
+      },
+    });
+    const sleeps = [];
+    __setSleepForTests(async (ms) => {
+      sleeps.push(ms);
+      __resetRotationStateForTests();
+    });
+    let fetchCalls = 0;
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      if (fetchCalls === 1) return { ok: false, status: 429, text: async () => vertexBody };
+      return { ok: true, status: 200, json: async () => ({ embeddings: [{ values: [3, 3] }] }) };
+    };
+    assert.deepEqual(await embedTexts(['x']), [[3, 3]]);
+    // default 60s cooldown is under the 90s wait cap, so it waits once
+    assert.equal(sleeps.length, 1);
+    assert.ok(sleeps[0] >= 59000 && sleeps[0] <= 61000);
+  });
+
+  test('a non-JSON 429 body mentioning a per-day quota is still detected', async () => {
+    let fetchCalls = 0;
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      return { ok: false, status: 429, text: async () => 'RESOURCE_EXHAUSTED: EmbedContentRequestsPerDayPerProjectPerModel exceeded' };
+    };
+    await assert.rejects(async () => await embedTexts(['x']), /429/);
+    await assert.rejects(async () => await embedTexts(['x']), (err) => err.status === 429);
+    assert.equal(fetchCalls, 1);
+  });
+
+  test('a per-minute 429 with a RetryInfo retryDelay uses that delay', async () => {
+    const sleeps = [];
+    __setSleepForTests(async (ms) => {
+      sleeps.push(ms);
+      __resetRotationStateForTests();
+    });
+    let fetchCalls = 0;
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      if (fetchCalls === 1) {
+        return {
+          ok: false,
+          status: 429,
+          text: async () =>
+            JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED', details: [{ retryDelay: '7s' }] } }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ embeddings: [{ values: [8, 8] }] }) };
+    };
+
+    assert.deepEqual(await embedTexts(['x']), [[8, 8]]);
+    assert.equal(sleeps.length, 1);
+    assert.ok(sleeps[0] >= 7000 && sleeps[0] <= 8000);
+  });
+
+  test('secondsUntilQuotaReset counts down to midnight Pacific (+60s margin)', () => {
+    // 2026-11-29T07:59:00Z is 23:59:00 PST on 11-28 -> 60s to midnight + 60s margin.
+    assert.equal(secondsUntilQuotaReset(new Date('2026-11-29T07:59:00Z')), 120);
+    // 08:00:00Z is exactly midnight PST -> a full day + margin.
+    assert.equal(secondsUntilQuotaReset(new Date('2026-11-29T08:00:00Z')), 86400 + 60);
+  });
+
+  describe('pacing (GEMINI_EMBED_RPM)', () => {
+    const ORIGINAL_RPM = process.env.GEMINI_EMBED_RPM;
+    afterEach(() => {
+      if (ORIGINAL_RPM === undefined) delete process.env.GEMINI_EMBED_RPM;
+      else process.env.GEMINI_EMBED_RPM = ORIGINAL_RPM;
+    });
+
+    const okResponse = (n) => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ embeddings: Array.from({ length: n }, () => ({ values: [1] })) }),
+    });
+
+    test('without limits set, never waits', async () => {
+      delete process.env.GEMINI_EMBED_RPM;
+      let slept = false;
+      __setSleepForTests(async () => {
+        slept = true;
+      });
+      globalThis.fetch = async (_u, o) => okResponse(JSON.parse(o.body).requests.length);
+      await embedTexts(Array.from({ length: 250 }, (_, i) => `t${i}`));
+      assert.equal(slept, false);
+    });
+
+    test('waits for the window to free up before a batch that would exceed the RPM', async () => {
+      process.env.GEMINI_EMBED_RPM = '120';
+      const sleeps = [];
+      __setSleepForTests(async (ms) => {
+        sleeps.push(ms);
+        __resetRotationStateForTests(); // simulate the window having elapsed
+      });
+      globalThis.fetch = async (_u, o) => okResponse(JSON.parse(o.body).requests.length);
+
+      // batches of 100 + 50: 150 > 120 within a minute -> one pacing wait.
+      const out = await embedTexts(Array.from({ length: 150 }, (_, i) => `t${i}`));
+      assert.equal(out.length, 150);
+      assert.equal(sleeps.length, 1);
+      assert.ok(sleeps[0] > 0 && sleeps[0] <= 60000 + 250);
+    });
+
+    test('an oversized batch still goes through on an idle key', async () => {
+      process.env.GEMINI_EMBED_RPM = '10';
+      let slept = false;
+      __setSleepForTests(async () => {
+        slept = true;
+      });
+      globalThis.fetch = async (_u, o) => okResponse(JSON.parse(o.body).requests.length);
+      const out = await embedTexts(Array.from({ length: 50 }, (_, i) => `t${i}`));
+      assert.equal(out.length, 50);
+      assert.equal(slept, false);
+    });
   });
 });

@@ -7,7 +7,7 @@
 const IMPORT_NODE_TYPES = new Set(['import_statement', 'import_declaration', 'require_call']);
 const CALL_NODE_TYPES = new Set(['call_expression', 'call']);
 
-export function buildEdges({ filePath, content, tree, symbolLocalIdByNodeId }) {
+export function buildEdges({ content, tree, symbolLocalIdByNodeId }) {
   const edges = [];
   if (!tree) return edges; // language without a loaded grammar — no edges, still walked/hashed
 

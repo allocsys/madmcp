@@ -3,8 +3,19 @@ import { embedTexts } from '../embed/gemini.js';
 // Auth failures (401/403) and rate limits (429, including a recorded
 // cooldown) are about the API keys, not about any one file's content, so
 // retrying file by file can't help and would just burn calls.
-function isKeyLevelError(err) {
+export function isKeyLevelError(err) {
   return err?.status === 401 || err?.status === 403 || err?.status === 429;
+}
+
+// embedTexts only throws a key-level error once EVERY key is unusable (dead,
+// or rate limited past the wait cap), so continuing the scan would just fail
+// every remaining window instantly. Returns that error if any file in the
+// results hit one (so the scan can stop early), else null.
+export function findKeyLevelFailure(results) {
+  for (const r of results.values()) {
+    if (r.error && isKeyLevelError(r.error)) return r.error;
+  }
+  return null;
 }
 
 // Embeds the chunks of several files together so embedTexts can fill its
@@ -53,4 +64,19 @@ export async function embedFileChunks(items, embed = embedTexts) {
     }
   }
   return results;
+}
+
+// Decides whether pass 2 should stop after a window. windowStart is the index
+// of the window's first file, windowSize the window length, total the number
+// of files in pass 2. Returns null to keep going, or
+// { message, notAttempted, note } to stop: note is the line for scan_jobs.error.
+export function planEarlyStop(embedded, { windowStart, windowSize, total }) {
+  const keyFailure = findKeyLevelFailure(embedded);
+  if (!keyFailure) return null;
+  const notAttempted = Math.max(0, total - (windowStart + windowSize));
+  return {
+    message: keyFailure.message,
+    notAttempted,
+    note: `stopped early: Gemini keys unavailable (${keyFailure.message.slice(0, 200)}); ${notAttempted} more file(s) not attempted, will retry next scan`,
+  };
 }

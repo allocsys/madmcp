@@ -8,7 +8,7 @@ import { buildEdges } from './graph.js';
 import { resolveEdge, collectImportedFileIds, withEdgeNames } from './resolve.js';
 import { reResolveRepoEdges } from './reresolve.js';
 import { mapLimit } from './concurrency.js';
-import { embedFileChunks } from './embed_batch.js';
+import { embedFileChunks, planEarlyStop } from './embed_batch.js';
 import {
   upsertRepo,
   getRepoById,
@@ -109,7 +109,7 @@ async function processJob(job) {
 
     const freshFiles = await walkRepo(cloned.dir);
     const knownHashes = await getKnownFileHashes(job.repo_id);
-    const { changed, unchanged, deleted } = diffFiles(knownHashes, freshFiles);
+    const { changed, deleted } = diffFiles(knownHashes, freshFiles);
 
     // Set once diffing is done so getScanStatus can report X/Y progress
     // while this job is still 'running' -- see setJobFilesTotal's docstring.
@@ -164,6 +164,10 @@ async function processJob(job) {
     };
 
     const entries = [...parsedByPath];
+    // Set when every Gemini key is unusable: remaining windows are skipped
+    // (not failed) -- their files keep fully_indexed_at NULL, so the next
+    // scan retries them.
+    let earlyStop = null;
     for (let w = 0; w < entries.length; w += PASS2_WINDOW_FILES) {
       const windowEntries = entries.slice(w, w + PASS2_WINDOW_FILES);
 
@@ -225,6 +229,14 @@ async function processJob(job) {
           await incrementJobFilesDone(job.id);
         }
       });
+
+      // All keys dead / rate limited past the wait cap: stop instead of
+      // failing every remaining window instantly.
+      earlyStop = planEarlyStop(embedded, { windowStart: w, windowSize: PASS2_WINDOW_FILES, total: entries.length });
+      if (earlyStop) {
+        console.warn(`repo-map scan job ${job.id}: Gemini keys unavailable, stopping pass 2 early (${earlyStop.notAttempted} file(s) not attempted):`, earlyStop.message);
+        break;
+      }
     }
 
     // Heal edges that have no target yet (callee file changed, or the target
@@ -254,6 +266,7 @@ async function processJob(job) {
       error:
         [
           failedFiles.length ? `${failedFiles.length} file(s) failed pass 2, will retry next scan:\n${failedFiles.join('\n')}` : null,
+          earlyStop ? earlyStop.note : null,
           reResolveError,
         ]
           .filter(Boolean)

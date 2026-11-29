@@ -2,7 +2,7 @@
 // middleware (the shared-secret bearer auth between madmcp and this
 // worker). Uses minimal fake Express req/res objects, no real HTTP server.
 
-import { test, describe, beforeEach, afterEach } from 'node:test';
+import { test, describe, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { requireSharedSecret } from '../src/auth.js';
 
