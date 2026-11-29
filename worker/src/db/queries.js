@@ -1,5 +1,6 @@
 import pgvector from 'pgvector';
 import { query, withTransaction } from './client.js';
+import { withDeadlockRetry } from './retry.js';
 
 export async function upsertRepo({ owner, name, defaultRef }) {
   const { rows } = await query(
@@ -134,10 +135,16 @@ export async function deleteFile(repoId, path) {
 // and chunks in a second pass -- one combined per-file transaction can't do
 // that on its own.
 
+// Retried on deadlock: deleting symbols fires edges.dst_symbol_id ON DELETE
+// SET NULL on OTHER files' edge rows, so two files deleted concurrently in
+// pass 1 can lock edge rows in opposite orders. Every statement here is
+// idempotent, so re-running the whole sequence is safe.
 export async function deleteFileArtifacts(fileId) {
-  await query(`DELETE FROM chunks WHERE file_id = $1`, [fileId]);
-  await query(`DELETE FROM edges WHERE src_file_id = $1`, [fileId]);
-  await query(`DELETE FROM symbols WHERE file_id = $1`, [fileId]);
+  await withDeadlockRetry(async () => {
+    await query(`DELETE FROM chunks WHERE file_id = $1`, [fileId]);
+    await query(`DELETE FROM edges WHERE src_file_id = $1`, [fileId]);
+    await query(`DELETE FROM symbols WHERE file_id = $1`, [fileId]);
+  });
 }
 
 // Multi-row INSERT helpers. Postgres caps a statement at 65535 bind
