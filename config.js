@@ -139,11 +139,12 @@ export const GEMINI_API     = "https://generativelanguage.googleapis.com/v1beta"
 // Default model -- override via env var if this drifts out of date; Google
 // renames/retires Gemini model IDs periodically, so don't assume this stays
 // current without checking https://ai.google.dev/gemini-api/docs/models.
-// Pinned to a specific stable ID (2026-09-21) instead of the moving
-// gemini-flash-latest alias, which Google hot-swaps between releases. 3.6/3.7/3.8
-// Flash are flagged "short-term availability" (shutdown TBD) -- the 404 handling
-// in connectors/gemini/client.js lets the cascade skip past a retired ID.
-export const GEMINI_MODEL   = process.env.GEMINI_MODEL || "gemini-3.5-flash";
+// Pinned to a specific stable ID (2026-11-29) instead of the moving
+// gemini-flash-latest alias, which Google hot-swaps between releases.
+// gemini-3.8-flash is the newest Flash and is listed as stable with no
+// shutdown date. Retired/renamed IDs are handled by the 404 handling in
+// connectors/gemini/client.js, which lets the cascade skip past them.
+export const GEMINI_MODEL   = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 export const HISTORY_COMPACTION_PROVIDERS = (process.env.HISTORY_COMPACTION_PROVIDERS ?? "bai")
   .split(",")
   .map((s) => s.trim())
@@ -161,7 +162,15 @@ export const HISTORY_COMPACTION_PROVIDERS = (process.env.HISTORY_COMPACTION_PROV
 // repeated in this list. See https://ai.google.dev/gemini-api/docs/models for
 // current model IDs/limits -- these drift as Google ships new Flash/Flash-Lite
 // generations.
-export const GEMINI_FALLBACK_MODELS = (process.env.GEMINI_FALLBACK_MODELS || "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3-flash-preview")
+//
+// Do NOT list gemini-3.5-flash or gemini-3.7-flash here: Google no longer
+// serves them as separate models -- they auto-route to gemini-3.6-flash and
+// gemini-3.8-flash respectively, so they share that model's quota and a
+// fallback to them just burns a request on an already-exhausted bucket.
+// gemini-3.1-flash-lite shuts down no earlier than 2027-05-07 (replacement:
+// gemini-3.5-flash-lite); drop it before then. gemini-3-flash-preview is a
+// preview ID kept last only for its separate quota bucket.
+export const GEMINI_FALLBACK_MODELS = (process.env.GEMINI_FALLBACK_MODELS || "gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3-flash-preview")
   .split(",")
   .map((s) => s.trim())
   .filter(Boolean);
