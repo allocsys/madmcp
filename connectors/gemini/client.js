@@ -15,6 +15,32 @@ import { createHash } from "node:crypto";
 // deployer needs to override per-environment.
 const TRANSIENT_COOLDOWN_SECONDS = 20;
 
+// A 503 (overloaded) or a request TIMEOUT is a capacity signal for the MODEL, not
+// for one key -- every key hits the same overloaded model. So both are recorded
+// MODEL-WIDE (not per key) and the remaining keys are skipped, instead of paying
+// the full timeout again on every key. Found 2026-11-29: a hung primary model
+// cost two 55s timeouts per delegate step (~135s/step), and the old 20s
+// per-(model,key) cooldown had expired before the next step began. Timeouts get
+// the longer cooldown since they are the expensive failure. Any other transient
+// network error (dropped connection) keeps the short per-(model,key) cooldown
+// above and just moves on to the next key.
+const OVERLOADED_COOLDOWN_SECONDS = 60;
+const TIMEOUT_COOLDOWN_SECONDS = 180;
+const MODEL_WIDE_NAMESPACE = "gemini-model";
+
+// A model that still has fallbacks behind it fails over after this shorter
+// timeout; the FINAL model keeps the full GEMINI_REQUEST_TIMEOUT_MS since there
+// is nothing left to fail over to. Override with GEMINI_NON_FINAL_TIMEOUT_MS.
+const NON_FINAL_TIMEOUT_MS = Number(process.env.GEMINI_NON_FINAL_TIMEOUT_MS) || 35000;
+
+// One line per failed attempt so a slow or hung model is visible in the host's
+// runtime logs (nothing used to record which model/key timed out, and Hobby
+// keeps runtime logs for only an hour). Logs the key's position, never the key.
+function logFailedAttempt(model, keyIndex, err, elapsedMs) {
+  const what = err.timedOut ? "timeout" : err.status ? `http ${err.status}` : err.transient ? "network" : "error";
+  console.warn(`[gemini-cascade] model=${model} key=#${keyIndex} ${what} after ${elapsedMs}ms`);
+}
+
 // A key Google rejects outright (revoked, leaked, invalid) fails on EVERY model,
 // so a recorded cooldown is per key, not per (model, key): otherwise every call
 // re-tries the dead key once per model. 10 minutes is long enough to stop the
@@ -60,11 +86,11 @@ function withModelDefaults(body, model) {
 // per call spreads that starting-point load across all configured keys.
 let keyRotationCounter = 0;
 
-async function callGenerateContentOnce(body, model, apiKey) {
+async function callGenerateContentOnce(body, model, apiKey, timeoutMs = GEMINI_REQUEST_TIMEOUT_MS) {
   if (!apiKey) throw new Error("No Gemini API key available. Set GEMINI_API_KEYS (or the legacy GEMINI_API_KEY) as an environment variable on the madmcp server.");
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), GEMINI_REQUEST_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   let res;
   try {
@@ -86,8 +112,9 @@ async function callGenerateContentOnce(body, model, apiKey) {
     // lets the cascade (and agent_delegate.js's isTransientGeminiError) treat them
     // the same way, without pretending they're a real HTTP status code.
     const isAbort = err.name === "AbortError";
-    const wrapped = new Error(isAbort ? `Gemini request timed out after ${GEMINI_REQUEST_TIMEOUT_MS}ms (model: ${model})` : `Gemini request failed (network error, model: ${model}): ${err.message}`);
+    const wrapped = new Error(isAbort ? `Gemini request timed out after ${timeoutMs}ms (model: ${model})` : `Gemini request failed (network error, model: ${model}): ${err.message}`);
     wrapped.transient = true;
+    wrapped.timedOut = isAbort; // distinguishes our own timeout from other network failures (see cooldown handling)
     throw wrapped;
   } finally {
     clearTimeout(timeout);
@@ -156,6 +183,14 @@ async function callGenerateContent(body, requestedModel) {
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
     const isLastModel = i === models.length - 1;
+    // Timeout/overload cooldown is model-wide (see constants). Never skip the
+    // FINAL model on it: a cooldown is advisory, and failing without even
+    // trying the last option is worse than trying it.
+    if (!isLastModel && await isModelCoolingDown(model, MODEL_WIDE_NAMESPACE)) {
+      lastErr = lastErr || new Error(`Gemini API error (503): model "${model}" is in a recorded cooldown after a recent timeout or overload.`);
+      continue;
+    }
+    const timeoutMs = isLastModel ? GEMINI_REQUEST_TIMEOUT_MS : Math.min(GEMINI_REQUEST_TIMEOUT_MS, NON_FINAL_TIMEOUT_MS);
 
     for (let k = 0; k < GEMINI_API_KEYS.length; k++) {
       // k is the rotation POSITION (always 0..length-1 in order); keyIndex is
@@ -191,8 +226,9 @@ async function callGenerateContent(body, requestedModel) {
         lastErr = lastErr || new Error(`Gemini API error (429): model "${model}" on key #${keyIndex} is in a recorded cooldown from a recent rate limit.`);
         continue;
       }
+      const startedAt = Date.now();
       try {
-        const data = await callGenerateContentOnce(body, model, apiKey);
+        const data = await callGenerateContentOnce(body, model, apiKey, timeoutMs);
         // Only mark _fallbackModelUsed when the MODEL actually changed from the
         // primary/requested one (i > 0) -- a pure key rotation on the same model
         // (i === 0) must not be flagged as a model fallback, since `model` here
@@ -212,6 +248,7 @@ async function callGenerateContent(body, requestedModel) {
         return data;
       } catch (err) {
         lastErr = err;
+        logFailedAttempt(model, keyIndex, err, Date.now() - startedAt);
         const isBadKey = isBadKeyError(err);
         const isRateLimited = err.status === 429;
         const isOverloaded  = err.status === 503;
@@ -266,6 +303,13 @@ async function callGenerateContent(body, requestedModel) {
           // burn another full GEMINI_REQUEST_TIMEOUT_MS before failing again.
           // Fixed short cooldown since there's no Retry-After to parse and no
           // reliable per-model quota signal the way a 429 carries.
+          if (isOverloaded || err.timedOut) {
+            // Model-wide: every key would hit the same overloaded/hung model, so
+            // cool the whole model and skip the remaining keys on it.
+            await setModelCooldown(model, err.timedOut ? TIMEOUT_COOLDOWN_SECONDS : OVERLOADED_COOLDOWN_SECONDS, MODEL_WIDE_NAMESPACE);
+            if (isLastModel) throw err;
+            break;
+          }
           await setModelCooldown(model, TRANSIENT_COOLDOWN_SECONDS, namespace);
         }
         if (isLastCombination) throw err;
