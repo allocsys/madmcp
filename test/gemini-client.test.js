@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { createHash } from "node:crypto";
 
 // Define hoisted configuration mock
 const mockConfig = vi.hoisted(() => ({
@@ -259,11 +260,10 @@ describe("Gemini Connector - Client and Cascading Cascade (client.js)", () => {
     process.env.UPSTASH_REDIS_REST_URL = "https://upstash.io";
     process.env.UPSTASH_REDIS_REST_TOKEN = "token123";
 
-    // gemini-flash-latest is cooling down, fallback-lite-1 is cooling down
-    mockGet
-      .mockResolvedValueOnce("1")  // for gemini-flash-latest check
-      .mockResolvedValueOnce("1")  // for fallback-lite-1 check
-      .mockResolvedValueOnce(null); // for fallback-lite-2 check
+    // gemini-flash-latest and fallback-lite-1 are cooling down; keyed on the
+    // Redis key (not call order) since each call also does a per-key bad-key check.
+    mockGet.mockImplementation(async (k) =>
+      k === "gemini:cooldown:gemini-flash-latest" || k === "gemini:cooldown:fallback-lite-1" ? "1" : null);
 
     global.fetch = vi.fn().mockResolvedValueOnce({
       ok: true,
@@ -388,6 +388,72 @@ describe("Gemini Connector - Client and Cascading Cascade (client.js)", () => {
       expect(global.fetch).toHaveBeenCalledTimes(2);
     });
 
+    it("treats 400 'API key not valid' as a bad key and rotates instead of hard-failing", async () => {
+      global.fetch = vi.fn()
+        .mockResolvedValueOnce({ ok: false, status: 400, statusText: "Bad Request", text: async () => JSON.stringify({ error: { message: "API key not valid. Please pass a valid API key." } }) })
+        .mockResolvedValueOnce({
+          ok: true,
+          text: async () => JSON.stringify({ candidates: [{ content: { parts: [{ text: "key 1 rescued it" }] } }] }),
+        });
+
+      const res = await clientModule.geminiGenerate("invalid key on key 0");
+      expect(res).toBe("key 1 rescued it");
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+      expect(global.fetch.mock.calls[1][1].headers["x-goog-api-key"]).toBe("key-1");
+    });
+
+    it("does not retry a rejected key on later models within the same call", async () => {
+      global.fetch = vi.fn()
+        // key-0, primary -> 403 (rejected)
+        .mockResolvedValueOnce({ ok: false, status: 403, statusText: "Forbidden", text: async () => JSON.stringify({ error: { message: "Permission denied" } }) })
+        // key-1, primary -> 429
+        .mockResolvedValueOnce({ ok: false, status: 429, text: async () => JSON.stringify({ error: { message: "Exhausted" } }) })
+        // fallback-lite-1: key-0 must be skipped, so the next call is key-1
+        .mockResolvedValueOnce({
+          ok: true,
+          text: async () => JSON.stringify({ candidates: [{ content: { parts: [{ text: "skipped dead key" }] } }] }),
+        });
+
+      const res = await clientModule.geminiGenerate("dead key then fallback");
+      expect(res).toBe("skipped dead key");
+      expect(global.fetch).toHaveBeenCalledTimes(3);
+      const [url, init] = global.fetch.mock.calls[2];
+      expect(url).toContain("fallback-lite-1:generateContent");
+      expect(init.headers["x-goog-api-key"]).toBe("key-1");
+    });
+
+    it("records a 10-minute per-key cooldown (keyed by key hash) when a key is rejected", async () => {
+      process.env.UPSTASH_REDIS_REST_URL = "https://upstash.io";
+      process.env.UPSTASH_REDIS_REST_TOKEN = "token123";
+      mockGet.mockResolvedValue(null);
+      global.fetch = vi.fn()
+        .mockResolvedValueOnce({ ok: false, status: 403, statusText: "Forbidden", text: async () => JSON.stringify({ error: { message: "Permission denied" } }) })
+        .mockResolvedValueOnce({
+          ok: true,
+          text: async () => JSON.stringify({ candidates: [{ content: { parts: [{ text: "ok" }] } }] }),
+        });
+
+      await clientModule.geminiGenerate("reject key-0");
+      const hash = createHash("sha256").update("key-0").digest("hex").slice(0, 12);
+      expect(mockSet).toHaveBeenCalledWith(`gemini-badkey:cooldown:${hash}`, "1", { ex: 600 });
+    });
+
+    it("skips a key with a recorded bad-key cooldown without spending a request", async () => {
+      process.env.UPSTASH_REDIS_REST_URL = "https://upstash.io";
+      process.env.UPSTASH_REDIS_REST_TOKEN = "token123";
+      const hash = createHash("sha256").update("key-0").digest("hex").slice(0, 12);
+      mockGet.mockImplementation(async (k) => (k === `gemini-badkey:cooldown:${hash}` ? "1" : null));
+      global.fetch = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        text: async () => JSON.stringify({ candidates: [{ content: { parts: [{ text: "key 1 only" }] } }] }),
+      });
+
+      const res = await clientModule.geminiGenerate("key-0 is cooling down");
+      expect(res).toBe("key 1 only");
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      expect(global.fetch.mock.calls[0][1].headers["x-goog-api-key"]).toBe("key-1");
+    });
+
     it("rotates the starting key across separate calls instead of always starting at key-0", async () => {
       // 1st call: succeeds immediately on whichever key it starts on (key-0,
       // since keyRotationCounter starts at 0 for a freshly imported module).
@@ -420,6 +486,23 @@ describe("Gemini Connector - Client and Cascading Cascade (client.js)", () => {
         await clientModule.geminiGenerate("rotation cycle");
         expect(global.fetch.mock.calls[0][1].headers["x-goog-api-key"]).toBe(expectedKey);
       }
+    });
+  });
+
+  describe("Flash-Lite thinking level", () => {
+    it("adds thinkingLevel medium for gemini-3.5-flash-lite only", async () => {
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        text: async () => JSON.stringify({ candidates: [{ content: { parts: [{ text: "ok" }] } }] }),
+      });
+
+      await clientModule.geminiGenerate("lite", { model: "gemini-3.5-flash-lite", maxOutputTokens: 100 });
+      const sentLite = JSON.parse(global.fetch.mock.calls[0][1].body);
+      expect(sentLite.generationConfig).toEqual({ maxOutputTokens: 100, thinkingConfig: { thinkingLevel: "medium" } });
+
+      await clientModule.geminiGenerate("other", { model: "gemini-3.8-flash" });
+      const sentOther = JSON.parse(global.fetch.mock.calls[1][1].body);
+      expect(sentOther.generationConfig).toBeUndefined();
     });
   });
 

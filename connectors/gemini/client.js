@@ -6,6 +6,7 @@
 
 import { GEMINI_API_KEYS, GEMINI_API, GEMINI_MODEL, GEMINI_FALLBACK_MODELS, GEMINI_REQUEST_TIMEOUT_MS } from "../../config.js";
 import { isModelCoolingDown, setModelCooldown, parseRetryDelaySeconds, isDailyQuotaError, dailyQuotaCooldownSeconds } from "../shared/cooldown.js";
+import { createHash } from "node:crypto";
 
 // 503s and network-transient errors (timeout/dropped connection) carry no
 // Retry-After header to parse, unlike a 429 (see parseRetryDelaySeconds), so
@@ -13,6 +14,43 @@ import { isModelCoolingDown, setModelCooldown, parseRetryDelaySeconds, isDailyQu
 // config.js since it's an internal cascade-tuning constant, not something a
 // deployer needs to override per-environment.
 const TRANSIENT_COOLDOWN_SECONDS = 20;
+
+// A key Google rejects outright (revoked, leaked, invalid) fails on EVERY model,
+// so a recorded cooldown is per key, not per (model, key): otherwise every call
+// re-tries the dead key once per model. 10 minutes is long enough to stop the
+// waste but short enough that a replaced/fixed key is picked up soon. The
+// cooldown is keyed by a short hash of the key (not its list position) so
+// swapping a new key into the same slot isn't blocked by the old key's cooldown.
+const BAD_KEY_COOLDOWN_SECONDS = 600;
+const BAD_KEY_NAMESPACE = "gemini-badkey";
+function badKeyCooldownName(apiKey) {
+  return createHash("sha256").update(apiKey).digest("hex").slice(0, 12);
+}
+
+// 401/403 are the usual statuses for a rejected key, but per Google's API error
+// docs an INVALID key actually comes back as 400 INVALID_ARGUMENT ("API key not
+// valid", reason API_KEY_INVALID). Previously that fell through as a hard,
+// non-cascading failure instead of rotating to the next key.
+function isBadKeyError(err) {
+  if (err.status === 401 || err.status === 403) return true;
+  return err.status === 400 && /API key not valid|API_KEY_INVALID|API key expired/i.test(err.message || "");
+}
+
+// gemini-3.5-flash-lite defaults to `minimal` thinking, which Google says can
+// cut tool-calling agent loops short (it recommends medium/high for autonomous
+// subagents). Our delegates are tool loops, so default it to medium. Only this
+// documented model is touched (other IDs may reject the field). Set
+// GEMINI_FLASH_LITE_THINKING_LEVEL to another level, or to an empty string to
+// send nothing and keep Google's default.
+const FLASH_LITE_THINKING_LEVEL = process.env.GEMINI_FLASH_LITE_THINKING_LEVEL ?? "medium";
+function withModelDefaults(body, model) {
+  if (!FLASH_LITE_THINKING_LEVEL || model !== "gemini-3.5-flash-lite") return body;
+  if (body.generationConfig?.thinkingConfig) return body;
+  return {
+    ...body,
+    generationConfig: { ...body.generationConfig, thinkingConfig: { thinkingLevel: FLASH_LITE_THINKING_LEVEL } },
+  };
+}
 
 // Rotates which API key each call starts its inner cascade loop on. Every
 // call used to start at keyIndex 0 unconditionally, which meant key 0
@@ -36,7 +74,7 @@ async function callGenerateContentOnce(body, model, apiKey) {
         "x-goog-api-key": apiKey,
         "Content-Type":   "application/json",
       },
-      body: JSON.stringify(body),
+      body: JSON.stringify(withModelDefaults(body, model)),
       signal: controller.signal,
     });
   } catch (err) {
@@ -106,6 +144,11 @@ async function callGenerateContent(body, requestedModel) {
     : [GEMINI_MODEL, ...GEMINI_FALLBACK_MODELS.filter((m) => m !== GEMINI_MODEL)];
 
   let lastErr;
+  // keyIndex -> true once a key is known-rejected (recorded cooldown from an
+  // earlier call, or rejected earlier in THIS call). Checked once per key per
+  // call so a dead key costs one Redis read, not one per model; and set on a
+  // fresh rejection so later models skip it even when Redis isn't configured.
+  const badKeyChecked = {};
   // Chosen once per callGenerateContent invocation (not per model) so a
   // single call's cascade consistently rotates through keys in the same
   // order across every fallback model it tries.
@@ -130,6 +173,14 @@ async function callGenerateContent(body, requestedModel) {
       // the throw-vs-fall-through logic below.
       const isLastKeyForModel = k === GEMINI_API_KEYS.length - 1;
       const isLastCombination = isLastModel && isLastKeyForModel;
+
+      if (badKeyChecked[keyIndex] === undefined) {
+        badKeyChecked[keyIndex] = await isModelCoolingDown(badKeyCooldownName(apiKey), BAD_KEY_NAMESPACE);
+      }
+      if (badKeyChecked[keyIndex]) {
+        lastErr = lastErr || new Error(`Gemini API error (403): key #${keyIndex} was rejected recently and is in a recorded cooldown.`);
+        continue;
+      }
 
       // Best-effort cross-call memory (see cooldown.js): if this (model, key)
       // pair was 429'd recently -- possibly in a prior invocation, since
@@ -161,7 +212,7 @@ async function callGenerateContent(body, requestedModel) {
         return data;
       } catch (err) {
         lastErr = err;
-        const isBadKey = err.status === 401 || err.status === 403;
+        const isBadKey = isBadKeyError(err);
         const isRateLimited = err.status === 429;
         const isOverloaded  = err.status === 503;
         const isNetworkTransient = err.transient === true; // timeout/dropped connection, see callGenerateContentOnce
@@ -173,7 +224,13 @@ async function callGenerateContent(body, requestedModel) {
         // A bad/exhausted key (401/403) on the current model shouldn't stop
         // us from trying remaining keys on this model (or moving to the next
         // model if this was the last key). Continue to the next key.
-        if (isBadKey) continue;
+        if (isBadKey) {
+          // Rejected on every model, so stop trying it for the rest of this call
+          // and record a cross-call cooldown (best-effort, see cooldown.js).
+          badKeyChecked[keyIndex] = true;
+          await setModelCooldown(badKeyCooldownName(apiKey), BAD_KEY_COOLDOWN_SECONDS, BAD_KEY_NAMESPACE);
+          continue;
+        }
         if (isModelGone) {
           if (isLastModel) throw err;
           break;
