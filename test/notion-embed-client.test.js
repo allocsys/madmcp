@@ -95,7 +95,7 @@ describe("connectors/notion/embed_client.js", () => {
     expect(settled).toBe(false); // fetch hasn't resolved yet -- a caller that awaits should still be waiting here
 
     resolveFetch({ ok: true, json: async () => ({}) });
-    await expect(returnValue).resolves.toBeUndefined(); // resolves cleanly, never rejects
+    await expect(returnValue).resolves.toEqual({}); // resolves to the worker's result
     expect(settled).toBe(true);
   });
 
