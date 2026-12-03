@@ -27,7 +27,7 @@
 // the quota reset; optional per-key pacing (GEMINI_EMBED_RPM / GEMINI_EMBED_TPM)
 // stays under the rate limit instead of only slowing down after a 429.
 
-const MODEL = 'gemini-embedding-2';
+export const MODEL = 'gemini-embedding-2';
 // gemini-embedding-2 has no task_type: the task goes in the text itself.
 // Documents: "title: none | text: ..."; queries: "task: code retrieval | query: ...".
 // MUST stay in lockstep with connectors/repomap/embed.js.
