@@ -19,7 +19,7 @@
 // keyword search both still work with zero embeddings at all, since this
 // is a rerank/enrichment layer on top of them).
 //
-// Returns the underlying promise. Most callers that don't need the
+// Resolves to the worker's result, or undefined on any failure. Most callers that don't need the
 // embedding to have landed yet (e.g. a search-triggered lazy backfill,
 // where there's nothing later in the same call that depends on it) can
 // still call this without awaiting, same fire-and-forget posture as
@@ -55,7 +55,9 @@ export async function triggerNotionEmbed({ page_id, content }) {
     if (!res.ok) {
       const body = await res.text().catch(() => "");
       console.error(`[notion-embed] worker returned ${res.status} for page ${page_id}: ${body.slice(0, 300)}`);
+      return;
     }
+    return await res.json(); // { skipped } -- undefined from this function means failure
   } catch (err) {
     // Best-effort -- see file header. Nothing to do with a failure here;
     // the page just stays un-embedded until the next touch retries it. Log
