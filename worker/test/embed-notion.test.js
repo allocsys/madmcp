@@ -31,7 +31,7 @@ describe('embedNotionPage', () => {
     queryMock = mock.fn();
     embedTextsMock = mock.fn();
     mock.module('../src/db/client.js', { namedExports: { query: queryMock } });
-    mock.module('../src/embed/gemini.js', { namedExports: { embedTexts: embedTextsMock } });
+    mock.module('../src/embed/gemini.js', { namedExports: { embedTexts: embedTextsMock, MODEL: 'test-model' } });
     ({ embedNotionPage } = await import('../src/notion/embed_notion.js'));
     ({ hashContent } = await import('../src/scan/hash.js'));
   });
@@ -57,7 +57,7 @@ describe('embedNotionPage', () => {
   });
 
   test('skips the Gemini call and the write when content_hash is unchanged', async () => {
-    const expectedHash = hashContent('same content');
+    const expectedHash = hashContent('test-model\nsame content');
     queryMock.mock.mockImplementation(async (sql) => {
       if (sql.includes('SELECT content_hash FROM notion_page_embeddings')) {
         return { rows: [{ content_hash: expectedHash }] };
@@ -92,13 +92,13 @@ describe('embedNotionPage', () => {
     const result = await embedNotionPage({ pageId: 'page-2', content: 'new content' });
 
     assert.equal(result.skipped, false);
-    assert.equal(result.contentHash, hashContent('new content'));
+    assert.equal(result.contentHash, hashContent('test-model\nnew content'));
     assert.equal(embedTextsMock.mock.calls.length, 1);
 
     const insertCall = calls.find((c) => c.sql.includes('INSERT INTO notion_page_embeddings'));
     assert.ok(insertCall, 'expected an INSERT INTO notion_page_embeddings call');
     assert.equal(insertCall.params[0], 'page-2');
-    assert.equal(insertCall.params[1], hashContent('new content'));
+    assert.equal(insertCall.params[1], hashContent('test-model\nnew content'));
     // pgvector.toSql format: '[0.1,0.2,0.3]'
     assert.equal(insertCall.params[2], '[0.1,0.2,0.3]');
     assert.match(insertCall.sql, /ON CONFLICT \(page_id\) DO UPDATE/);
