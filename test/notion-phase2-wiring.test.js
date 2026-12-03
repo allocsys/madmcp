@@ -384,6 +384,25 @@ describe("Phase 2 semantic wiring in connectors/notion/tools.js", () => {
       expect(text).toContain("Termux (match: content (semantic))");
     });
 
+    it("reindex embeds a batch, skips Entity Index rows and reports the cursor", async () => {
+      const { triggerNotionEmbed } = await import("../connectors/notion/embed_client.js");
+      triggerNotionEmbed.mockResolvedValueOnce({ skipped: false }).mockResolvedValueOnce({ skipped: true }).mockResolvedValueOnce(undefined);
+      client.notionRequest.mockImplementation(async (path) => {
+        if (path === "/search") return { has_more: true, next_cursor: "c2", results: [
+          hit("p1", "One"), hit("p2", "Two"), hit("p3", "Three"),
+          hit("row", "slug", { parent: { database_id: "3a745572-b580-8160-856b-cf6544c8ffa8" } }),
+        ] };
+        return { id: "x", properties: {}, results: [] };
+      });
+
+      const text = (await notionFind({ mode: "reindex" })).content[0].text;
+
+      expect(text).toContain("1 embedded, 1 unchanged, 1 failed");
+      expect(text).toContain("Failed: p3");
+      expect(text).toContain("Next cursor: c2");
+      expect(triggerNotionEmbed).toHaveBeenCalledTimes(3);
+    });
+
     it("does not attempt to rerank for mode: recent (no query, not a semantic-search request)", async () => {
       const { rerankByQuery } = await import("../connectors/notion/embed_queries.js");
 

@@ -13,7 +13,7 @@
 // repo-map chunk embeddings share one quota/rotation story rather than two.
 // ---------------------------------------------------------------------------
 
-import { embedTexts } from '../embed/gemini.js';
+import { embedTexts, MODEL } from '../embed/gemini.js';
 import { hashContent } from '../scan/hash.js';
 import { query } from '../db/client.js';
 import pgvector from 'pgvector';
@@ -27,7 +27,9 @@ import pgvector from 'pgvector';
 export async function embedNotionPage({ pageId, content }) {
   if (!pageId) throw new Error('pageId is required');
   const text = content || '';
-  const contentHash = hashContent(text);
+  // The model is part of the hash: vectors from another model must not count as
+  // current, or unchanged pages would keep them forever.
+  const contentHash = hashContent(`${MODEL}\n${text}`);
 
   const { rows } = await query(
     `SELECT content_hash FROM notion_page_embeddings WHERE page_id = $1`,

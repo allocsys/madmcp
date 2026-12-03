@@ -67,7 +67,7 @@ async function triggerEmbedForPage(page_id) {
       text = notionBlocksToText(blocksData.results || []);
     }
     const title = notionPageTitle(page);
-    await triggerNotionEmbed({ page_id, content: [title, text].filter(Boolean).join("\n") });
+    return await triggerNotionEmbed({ page_id, content: [title, text].filter(Boolean).join("\n") });
   } catch {
     // best-effort -- see comment above (covers the re-read failing; the
     // embed call itself already swallows its own failures internally)
@@ -1584,16 +1584,51 @@ export function register(server) {
     }
   );
 
+  // One batch of the embedding backfill. Sequential on purpose: it paces the
+  // Gemini quota, and unchanged pages are skipped by the worker, so reruns are cheap.
+  async function reindexBatch(cursor, pageSize) {
+    const body = {
+      page_size: pageSize,
+      filter: { value: "page", property: "object" },
+      sort: { direction: "ascending", timestamp: "last_edited_time" },
+    };
+    if (cursor) body.start_cursor = cursor;
+    const data = await notionRequest("/search", { method: "POST", body });
+    let embedded = 0;
+    let unchanged = 0;
+    const failed = [];
+    for (const page of (data.results || []).filter((r) => !isIndexRow(r) && !r.archived && !r.in_trash)) {
+      const result = await triggerEmbedForPage(page.id);
+      if (!result) failed.push(page.id);
+      else if (result.skipped) unchanged++;
+      else embedded++;
+    }
+    return [
+      `Reindex batch: ${embedded} embedded, ${unchanged} unchanged, ${failed.length} failed.`,
+      failed.length ? `Failed: ${failed.join(", ")} (rerun this batch).` : "",
+      data.has_more ? `Next cursor: ${data.next_cursor}` : "Reached the last page.",
+    ].filter(Boolean).join("\n");
+  }
+
   server.tool(
     "notion_find",
     "DOES: Find pages or databases in your Notion workspace by keyword search or recent edit history. Mode 'search' matches titles, plus up to 5 pages by content similarity (embedded pages only). Titles containing every query word come first; others are labelled 'partial' or 'content (semantic)'. Mode 'recent' lists pages/databases sorted by most recently edited first.\nRULE for the calling model: use this only for a single, targeted lookup. If you'll need to find and then read more than 2 pages, or the request asks you to understand, review, or summarize a whole area of the Notion workspace -- regardless of how it's phrased ('go through our notes on X', 'get up to speed on the workspace', 'dig into our docs', etc. all count) -- use delegate_agent instead of looping notion_find and notion_read manually.",
     {
-      mode:        z.enum(["search", "recent"]).describe("'search' looks up pages/databases by keyword query. 'recent' lists pages/databases sorted by most recently edited, no query needed — use this for 'what's new' / 'get the latest entry' asks."),
+      mode:        z.enum(["search", "recent", "reindex"]).describe("'search' looks up pages/databases by keyword query. 'recent' lists pages/databases sorted by most recently edited, no query needed — use this for 'what's new' / 'get the latest entry' asks. 'reindex' (maintenance) embeds one batch of pages for content search."),
+      cursor:      z.string().optional().describe("reindex: cursor from the previous batch."),
       query:       z.string().optional().describe("Search query string. Required when mode is 'search', ignored for 'recent'."),
       filter_type: z.enum(["page", "database"]).optional().describe("Restrict results to only pages or only databases (default: both)"),
       page_size:   z.number().optional().describe("Number of results to return (default 10 for search, 20 for recent; max 100)"),
     },
-    async ({ mode, query, filter_type, page_size }) => {
+    async ({ mode, query, filter_type, page_size, cursor }) => {
+      if (mode === "reindex") {
+        try {
+          const text = await reindexBatch(cursor, Math.min(clampPageSize(page_size, 10), 20));
+          return { content: [{ type: "text", text }] };
+        } catch (err) {
+          return { content: [{ type: "text", text: err.message }], isError: true };
+        }
+      }
       if (mode === "search") {
         if (!query || !query.trim()) {
           return { content: [{ type: "text", text: "Error: query is required and cannot be empty when mode is 'search'." }], isError: true };
@@ -1690,7 +1725,7 @@ export function register(server) {
         });
         return { content: [{ type: "text", text: lines.join("\n\n") }] };
       } else {
-        return { content: [{ type: "text", text: `Error: invalid mode "${mode}" (expected "search" or "recent").` }], isError: true };
+        return { content: [{ type: "text", text: `Error: invalid mode "${mode}" (expected "search", "recent" or "reindex").` }], isError: true };
       }
     }
   );
