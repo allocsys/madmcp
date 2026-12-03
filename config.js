@@ -93,6 +93,9 @@ export const NOTION_SYNC_PARENT_PAGE_ID = process.env.NOTION_SYNC_PARENT_PAGE_ID
 // every hit's distance with a [notion-dedup] prefix so real usage can
 // calibrate it.
 export const NOTION_DEDUP_MAX_DISTANCE = Number(process.env.NOTION_DEDUP_MAX_DISTANCE) || 0.15;
+// Max cosine distance for notion_find's content (semantic) hits. Uncalibrated
+// starting value -- tune with the distances logged per search.
+export const NOTION_SEARCH_MAX_DISTANCE = Number(process.env.NOTION_SEARCH_MAX_DISTANCE) || 0.5;
 
 export const MEM0_API_KEY   = process.env.MEM0_API_KEY;
 export const MEM0_API       = "https://api.mem0.ai";

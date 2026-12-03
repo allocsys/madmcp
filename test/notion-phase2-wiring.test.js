@@ -36,6 +36,7 @@ vi.mock("../connectors/notion/embed_queries.js", () => ({
   getEmbeddingsForPageIds: vi.fn(),
   cosineDistance: vi.fn(),
   rerankByQuery: vi.fn(),
+  searchPagesByContent: vi.fn(),
 }));
 vi.mock("../connectors/repomap/embed.js", () => ({
   embedQuery: vi.fn(),
@@ -346,6 +347,41 @@ describe("Phase 2 semantic wiring in connectors/notion/tools.js", () => {
 
       expect(result.isError).toBeFalsy();
       expect(result.content[0].text).toContain("Page A");
+    });
+
+    const hit = (id, title, extra = {}) => ({ object: "page", id, url: `https://notion.so/${id}`, ...extra, properties: { title: { type: "title", title: [{ plain_text: title }] } } });
+
+    it("drops Entity Index rows, puts all-word titles first and labels the rest", async () => {
+      const { rerankByQuery, searchPagesByContent } = await import("../connectors/notion/embed_queries.js");
+      rerankByQuery.mockImplementationOnce(async (_q, c) => c);
+      searchPagesByContent.mockResolvedValueOnce([{ pageId: "body-hit", distance: 0.2 }]);
+      client.notionRequest.mockImplementation(async (path) => {
+        if (path === "/search") return { results: [
+          hit("partial", "Vertex Backlog"),
+          hit("row", "vertex-payments", { parent: { database_id: "3a745572-b580-8160-856b-cf6544c8ffa8" } }),
+          hit("full", "Vertex: Payments"),
+        ] };
+        if (path === "/pages/body-hit") return hit("body-hit", "Wallet notes");
+        return { id: "x", properties: {}, results: [] };
+      });
+
+      const text = (await notionFind({ mode: "search", query: "vertex payments" })).content[0].text;
+
+      expect(text).not.toContain("vertex-payments (");
+      expect(text).not.toContain("ID: row");
+      expect(text.indexOf("Vertex: Payments")).toBeLessThan(text.indexOf("Wallet notes"));
+      expect(text).toContain("Wallet notes (match: content (semantic))");
+      expect(text).toContain("Vertex Backlog (match: partial)");
+    });
+
+    it("returns content hits when the title search finds nothing", async () => {
+      const { searchPagesByContent } = await import("../connectors/notion/embed_queries.js");
+      searchPagesByContent.mockResolvedValueOnce([{ pageId: "body-hit", distance: 0.2 }]);
+      client.notionRequest.mockImplementation(async (path) => (path === "/search" ? { results: [] } : hit("body-hit", "Termux")));
+
+      const text = (await notionFind({ mode: "search", query: "run phone commands" })).content[0].text;
+
+      expect(text).toContain("Termux (match: content (semantic))");
     });
 
     it("does not attempt to rerank for mode: recent (no query, not a semantic-search request)", async () => {
