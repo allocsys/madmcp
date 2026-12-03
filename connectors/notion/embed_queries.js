@@ -11,7 +11,33 @@
 import pgvector from "pgvector";
 import { query } from "../repomap/db.js";
 import { embedQuery } from "../repomap/embed.js";
-import { NOTION_DEDUP_MAX_DISTANCE } from "../../config.js";
+import { NOTION_DEDUP_MAX_DISTANCE, NOTION_SEARCH_MAX_DISTANCE } from "../../config.js";
+
+// One-entry cache: notion_find embeds the same query twice (content search and
+// rerank), and each embed counts against the Gemini daily quota.
+let lastQuery;
+function embedSearchQuery(text) {
+  if (lastQuery?.text !== text) {
+    const entry = { text, promise: embedQuery(text, "search result") };
+    entry.promise.catch(() => { if (lastQuery === entry) lastQuery = undefined; });
+    lastQuery = entry;
+  }
+  return lastQuery.promise;
+}
+
+// Nearest embedded pages to a search query, whatever their title says.
+export async function searchPagesByContent(text, { limit = 5, maxDistance = NOTION_SEARCH_MAX_DISTANCE } = {}) {
+  const vec = pgvector.toSql(await embedSearchQuery(text));
+  const { rows } = await query(
+    `SELECT page_id, embedding <=> $1 AS distance
+     FROM notion_page_embeddings
+     WHERE embedding <=> $1 < $2
+     ORDER BY embedding <=> $1
+     LIMIT $3`,
+    [vec, maxDistance, limit]
+  );
+  return rows.map((r) => ({ pageId: r.page_id, distance: Number(r.distance) }));
+}
 
 // Looks up embeddings for a known set of page ids (e.g. a notion_find
 // keyword-search candidate list), for reranking. Returns a Map of
@@ -84,7 +110,7 @@ export function cosineDistance(a, b) {
 export async function rerankByQuery(text, candidates) {
   if (!candidates.length) return candidates;
   const [queryEmbedding, embeddings] = await Promise.all([
-    embedQuery(text, "search result"),
+    embedSearchQuery(text),
     getEmbeddingsForPageIds(candidates.map((c) => c.pageId)),
   ]);
 

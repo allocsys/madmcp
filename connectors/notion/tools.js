@@ -19,7 +19,7 @@ import { trimCommitLogBlocks } from "./commit_log.js";
 import { withLock } from "../shared/lock.js";
 import { waitUntil } from "@vercel/functions";
 import { triggerNotionEmbed } from "./embed_client.js";
-import { findSimilarPages, rerankByQuery } from "./embed_queries.js";
+import { findSimilarPages, rerankByQuery, searchPagesByContent } from "./embed_queries.js";
 import { fetchPageMarkdown, patchPageMarkdown, parseMarkdownMarkers, splitChangelog, withPreservedMarkers } from "./markdown.js";
 import { paginateText } from "../output.js";
 import { resolveRange, applyLineEdit, contentToLines } from "./block_range.js";
@@ -628,6 +628,43 @@ async function runSequentially(items, fn) {
 
 // Max lazy-backfill embeds queued by one notion_find search.
 const LAZY_EMBED_CAP = 2;
+// Max content-only (semantic) hits added to one search; each costs a page read.
+const CONTENT_HIT_CAP = 5;
+
+const bareId = (id) => String(id || "").replace(/-/g, "");
+
+// Entity Index rows are pages titled with an entity_id: bookkeeping, not results.
+const isIndexRow = (r) => bareId(r.parent?.database_id) === bareId(NOTION_INDEX_DATABASE_ID);
+
+function titleHasAllWords(title, query) {
+  const words = query.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+  const haystack = title.toLowerCase();
+  return words.length > 0 && words.every((w) => haystack.includes(w));
+}
+
+// Pages found by content similarity that Notion's title search did not return.
+// Best-effort: any failure is logged and yields fewer (or no) hits.
+async function findContentHits(query, known) {
+  try {
+    const hits = await searchPagesByContent(query, { limit: CONTENT_HIT_CAP + known.size });
+    const fresh = (hits || []).filter((h) => !known.has(bareId(h.pageId))).slice(0, CONTENT_HIT_CAP);
+    const pages = await Promise.all(fresh.map(async (h) => {
+      try {
+        const page = await notionRequest(`/pages/${h.pageId}`);
+        if (page.archived || page.in_trash || isIndexRow(page)) return null;
+        console.log(`[notion-find] content hit ${h.pageId} distance=${h.distance}`);
+        return { result: page, distance: h.distance };
+      } catch (err) {
+        console.warn(`[notion-find] content hit ${h.pageId} could not be read: ${err.message}`);
+        return null;
+      }
+    }));
+    return pages.filter(Boolean);
+  } catch (err) {
+    console.warn(`[notion-find] content search failed: ${err.message}`);
+    return [];
+  }
+}
 
 const EDITABLE_BLOCK_TYPES = ["paragraph", "heading_1", "heading_2", "heading_3", "bulleted_list_item", "numbered_list_item", "to_do"];
 
@@ -1549,7 +1586,7 @@ export function register(server) {
 
   server.tool(
     "notion_find",
-    "DOES: Find pages or databases in your Notion workspace by keyword search or recent edit history. Mode 'search' looks up pages/databases by keyword query, then reranks page results by semantic similarity to the query (best-effort -- falls back to Notion's own keyword order for any page not yet embedded). Mode 'recent' lists pages/databases sorted by most recently edited first.\nRULE for the calling model: use this only for a single, targeted lookup. If you'll need to find and then read more than 2 pages, or the request asks you to understand, review, or summarize a whole area of the Notion workspace -- regardless of how it's phrased ('go through our notes on X', 'get up to speed on the workspace', 'dig into our docs', etc. all count) -- use delegate_agent instead of looping notion_find and notion_read manually.",
+    "DOES: Find pages or databases in your Notion workspace by keyword search or recent edit history. Mode 'search' matches titles, plus up to 5 pages by content similarity (embedded pages only). Titles containing every query word come first; others are labelled 'partial' or 'content (semantic)'. Mode 'recent' lists pages/databases sorted by most recently edited first.\nRULE for the calling model: use this only for a single, targeted lookup. If you'll need to find and then read more than 2 pages, or the request asks you to understand, review, or summarize a whole area of the Notion workspace -- regardless of how it's phrased ('go through our notes on X', 'get up to speed on the workspace', 'dig into our docs', etc. all count) -- use delegate_agent instead of looping notion_find and notion_read manually.",
     {
       mode:        z.enum(["search", "recent"]).describe("'search' looks up pages/databases by keyword query. 'recent' lists pages/databases sorted by most recently edited, no query needed — use this for 'what's new' / 'get the latest entry' asks."),
       query:       z.string().optional().describe("Search query string. Required when mode is 'search', ignored for 'recent'."),
@@ -1562,10 +1599,11 @@ export function register(server) {
           return { content: [{ type: "text", text: "Error: query is required and cannot be empty when mode is 'search'." }], isError: true };
         }
         const resolvedPageSize = clampPageSize(page_size, 10);
-        const body = { query, page_size: resolvedPageSize };
+        // Over-fetch so dropping Entity Index rows doesn't shrink the result list.
+        const body = { query, page_size: Math.min(resolvedPageSize * 3, 100) };
         if (filter_type) body.filter = { value: filter_type, property: "object" };
         const data = await notionRequest("/search", { method: "POST", body });
-        if (!data.results?.length) return { content: [{ type: "text", text: "No results found." }] };
+        const found = (data.results || []).filter((r) => !isIndexRow(r));
 
         // Phase 2 semantic rerank (2026-09-27 decision) -- reorders the page
         // results by cosine similarity to the query, on top of Notion's own
@@ -1574,18 +1612,18 @@ export function register(server) {
         // hasn't been embedded yet (see notion_page_embeddings' lazy-backfill
         // contract). Slots into this existing mode rather than a new tool,
         // per the Phase 2 decision to keep the Phase 1 13->5 consolidation intact.
-        let orderedResults = data.results;
+        let ranked = found.map((result) => ({ result }));
         try {
-          const pageResults = data.results.filter((r) => r.object === "page");
+          const pageResults = found.filter((r) => r.object === "page");
           if (pageResults.length) {
             // Fix #4 (2026-09-27 post-merge finding): reuse embed_queries.js's
             // rerankByQuery instead of reimplementing the same scored/unscored
             // split inline -- this was previously dead code with its own
             // duplicated (and untested-in-production) copy of the same logic
             // living right here.
-            const candidates = data.results.map((r) => ({ pageId: r.object === "page" ? r.id : null, result: r }));
+            const candidates = found.map((r) => ({ pageId: r.object === "page" ? r.id : null, result: r }));
             const reranked = await rerankByQuery(query, candidates);
-            orderedResults = reranked.map((c) => c.result);
+            ranked = reranked;
             // Lazy backfill: an unscored page gets queued for embedding now
             // (not awaited -- this is for future searches, not this reply).
             // Fix #5.1: reuses triggerEmbedForPage (full title+content,
@@ -1610,17 +1648,33 @@ export function register(server) {
               }
             }
           }
-        } catch {
-          // best-effort -- fall back to Notion's own order (orderedResults
-          // already defaulted to data.results above)
+        } catch (err) {
+          // best-effort -- keep Notion's own order
+          console.warn(`[notion-find] semantic rerank failed: ${err.message}`);
         }
 
-        const lines = orderedResults.map((r) => {
-          const title = r.object === "page"
-            ? notionPageTitle(r)
-            : (notionRichTextToString(r.title) || "(untitled)");
-          return `[${r.object}] ${title}\n  ID: ${r.id}\n  URL: ${r.url || ""}`;
-        });
+        const contentHits = filter_type === "database"
+          ? []
+          : await findContentHits(query, new Set(found.map((r) => bareId(r.id))));
+
+        // Titles containing every query word first; then partial title matches
+        // and content-only hits together, closest first (unscored ones last).
+        const titleOf = (r) => r.object === "page"
+          ? notionPageTitle(r)
+          : (notionRichTextToString(r.title) || "(untitled)");
+        const full = [];
+        const rest = [];
+        for (const c of ranked) {
+          if (titleHasAllWords(titleOf(c.result), query)) full.push(c);
+          else rest.push({ ...c, label: "partial" });
+        }
+        rest.push(...contentHits.map((c) => ({ ...c, label: "content (semantic)" })));
+        rest.sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity));
+        const shown = [...full, ...rest].slice(0, resolvedPageSize);
+        if (!shown.length) return { content: [{ type: "text", text: "No results found." }] };
+
+        const lines = shown.map(({ result: r, label }) =>
+          `[${r.object}] ${titleOf(r)}${label ? ` (match: ${label})` : ""}\n  ID: ${r.id}\n  URL: ${r.url || ""}`);
         return { content: [{ type: "text", text: lines.join("\n\n") }] };
       } else if (mode === "recent") {
         const resolvedPageSize = clampPageSize(page_size, 20);
