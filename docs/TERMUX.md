@@ -53,6 +53,8 @@ pkg install -y curl
 curl -fsSL -o termux-start.sh https://raw.githubusercontent.com/allocsys/madmcp/main/scripts/termux-start.sh
 bash termux-start.sh        # foreground
 bash termux-start.sh bg     # or: detached in tmux
+bash termux-start.sh run auto   # no approval taps for this run (TERMUX_APPROVAL=off)
+bash termux-start.sh run all    # a tap for every job (TERMUX_APPROVAL=all)
 ```
 
 If the repo is private, add `-H "Authorization: token $GITHUB_TOKEN"` to the `curl` and `export GITHUB_TOKEN=...` before running the script. Other commands: `stop`, `config` (re-enter URL/secret), `update` (re-download the agent). Config is stored in `~/madmcp-agent/env` (chmod 600).
@@ -92,7 +94,7 @@ This needs the Termux:API app and the `termux-api` package (the same ones `termu
 | `all` | Every job asks, including read-only ones. |
 | `off` | Never asks (the old behaviour). |
 
-`smart` is an allowlist: it only recognises a small set of plain commands, and anything it doesn't understand asks. Commands with substitution (`$(...)`, backticks, `$VAR`), redirects to files, background jobs, subshells, or globs on file readers always ask, as does anything that mentions secret paths such as `.ssh`, `.gnupg`, `.git-credentials` or `.env`. Commands over 800 characters are refused because they're too long to review on a notification. Read the notification before you tap Approve.
+`smart` is an allowlist: it only recognises a small set of plain commands, and anything it doesn't understand asks. Commands with substitution (`$(...)`, backticks, `$VAR`), redirects to files, background jobs, subshells, or globs on file readers always ask, as does anything that mentions secret paths such as `.ssh`, `.gnupg`, `.git-credentials` or `.env`. Long commands may be cut off on the notification, so read it before you tap Approve; set `TERMUX_APPROVAL_MAX_CHARS` if you want long commands refused.
 
 Set these on the phone, for example in `~/madmcp-agent/env` (the start script loads it):
 
@@ -106,6 +108,7 @@ export TERMUX_APPROVAL_TIMEOUT_S=60
 | `TERMUX_APPROVAL` | `smart` | `smart`, `all` or `off`. An unknown value falls back to `smart`. |
 | `TERMUX_APPROVAL_TIMEOUT_S` | `60` | Seconds to wait for a tap before refusing. |
 | `TERMUX_APPROVAL_DIR` | `~/.madmcp-approvals` | Where the notification buttons drop their marker files. |
+| `TERMUX_APPROVAL_MAX_CHARS` | `0` | Refuse commands longer than this many characters instead of asking. `0` means no limit. |
 
 While a job waits for approval the agent doesn't poll for new jobs, and the calling tool may return a `job_id` to collect later with `termux_result`.
 
