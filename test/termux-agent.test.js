@@ -171,10 +171,17 @@ describe("askApproval (fails closed)", () => {
 
   it("refuses commands too long to review on a notification", async () => {
     const notify = vi.fn();
-    const out = await askApproval({ ...job, command: "x".repeat(801) }, { dir: tmp(), notify, wait: vi.fn() });
+    const out = await askApproval({ ...job, command: "x".repeat(801) }, { dir: tmp(), maxChars: 800, notify, wait: vi.fn() });
     expect(out.decision).toBe("denied");
     expect(out.reason).toMatch(/too long/);
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("shows long commands when no review cap is set", async () => {
+    const notify = vi.fn().mockResolvedValue({ exitCode: 0 });
+    const out = await askApproval({ ...job, command: "x".repeat(5000) }, { dir: tmp(), notify, wait: async () => "approved" });
+    expect(out.decision).toBe("approved");
+    expect(notify).toHaveBeenCalled();
   });
 
   it("cleans up marker files", async () => {

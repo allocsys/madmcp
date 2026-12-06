@@ -22,6 +22,7 @@
 //                                   all asks for every job; off never asks.
 //   TERMUX_APPROVAL_TIMEOUT_S=60    how long to wait for a tap before refusing
 //   TERMUX_APPROVAL_DIR             marker-file dir (default ~/.madmcp-approvals)
+//   TERMUX_APPROVAL_MAX_CHARS=0     refuse commands longer than this (0 = no cap)
 // ---------------------------------------------------------------------------
 
 import { spawn } from "node:child_process";
@@ -129,7 +130,8 @@ const requestedMode = (process.env.TERMUX_APPROVAL || "smart").toLowerCase();
 const APPROVAL_MODE = MODES.has(requestedMode) ? requestedMode : "smart"; // unknown value -> safest default
 const APPROVAL_TIMEOUT_MS = (Number(process.env.TERMUX_APPROVAL_TIMEOUT_S) || 60) * 1000;
 const APPROVAL_DIR = process.env.TERMUX_APPROVAL_DIR || join(process.env.HOME || ".", ".madmcp-approvals");
-const MAX_REVIEW_CHARS = 800; // longer commands are refused: too long to review on a notification
+// 0 (default) = no cap. Set TERMUX_APPROVAL_MAX_CHARS to refuse commands too long to read on a notification.
+const MAX_REVIEW_CHARS = Math.max(0, Number(process.env.TERMUX_APPROVAL_MAX_CHARS) || 0);
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 const SAFE_PROGRAMS = new Set([
@@ -266,6 +268,7 @@ export async function waitForDecision(id, { dir = APPROVAL_DIR, timeoutMs = APPR
 export async function askApproval(job, {
   dir = APPROVAL_DIR,
   timeoutMs = APPROVAL_TIMEOUT_MS,
+  maxChars = MAX_REVIEW_CHARS,
   notify = (argv) => run(argv, { cwd: process.env.HOME, timeoutMs: 10000 }),
   wait = waitForDecision,
 } = {}) {
@@ -273,8 +276,8 @@ export async function askApproval(job, {
   if (!ID_RE.test(String(job.id))) return denied("invalid job id");
   if (dir.includes("'")) return denied("approval directory path must not contain a quote");
   const length = job.kind === "exec" ? String(job.command).length : 0;
-  if (length > MAX_REVIEW_CHARS) {
-    return denied(`command is ${length} chars, too long to review on the phone (max ${MAX_REVIEW_CHARS})`);
+  if (maxChars > 0 && length > maxChars) {
+    return denied(`command is ${length} chars, too long to review on the phone (max ${maxChars})`);
   }
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const clear = () => {
