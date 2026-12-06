@@ -88,6 +88,11 @@ export const NOTION_INDEX_DATABASE_ID = process.env.NOTION_INDEX_DATABASE_ID || 
 // as NOTION_INDEX_PAGE_ID above.
 export const NOTION_SYNC_PARENT_PAGE_ID = process.env.NOTION_SYNC_PARENT_PAGE_ID || "3a045572-b580-8007-b622-c120958557bf";
 
+// Parent page for the pages the `skill` tool creates (connectors/skill/
+// store.js). Falls back to NOTION_SYNC_PARENT_PAGE_ID so the tool works with no
+// setup; set it to a dedicated "Skills" page to keep skills in their own place.
+export const NOTION_SKILLS_PARENT_PAGE_ID = process.env.NOTION_SKILLS_PARENT_PAGE_ID || NOTION_SYNC_PARENT_PAGE_ID;
+
 // Fuzzy-dedup threshold for findSimilarPages (Finding #5.2) -- was
 // hardcoded and never tuned. Override via env var; findSimilarPages logs
 // every hit's distance with a [notion-dedup] prefix so real usage can
