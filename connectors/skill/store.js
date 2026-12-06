@@ -23,6 +23,13 @@ const DESCRIBE_CONCURRENCY = 3;
 const rt = (text) => ({ rich_text: [{ text: { content: text } }] });
 const live = (found) => (found && !found.archived ? found : null);
 
+// Notion rejects a multi_select filter whose option does not exist yet. The
+// skill tag option is only created by the first write, so before that a list
+// means "no skills", not an error.
+export function isMissingTagOption(err) {
+  return /multi_select option .* not found/i.test(err?.message || "");
+}
+
 async function archivePage(id) {
   await notionRequest(`/pages/${id}`, { method: "PATCH", body: { archived: true } });
 }
@@ -142,9 +149,13 @@ export async function listSkills() {
   for (let i = 0; i < MAX_LIST_PAGES; i++) {
     const body = { filter: { property: "Tags", multi_select: { contains: SKILL_INDEX_TAG } }, page_size: 100 };
     if (cursor) body.start_cursor = cursor;
-    const data = await notionRequest(`/databases/${NOTION_INDEX_DATABASE_ID}/query`, { method: "POST", body });
-    for (const row of data?.results || []) {
-      const name = nameFromEntityId(notionRichTextToString(row.properties?.EntityId?.rich_text || []));
+    let data;
+    try {
+      data = await notionRequest(`/databases/${NOTION_INDEX_DATABASE_ID}/query`, { method: "POST", body });
+    } catch (err) {
+      if (isMissingTagOption(err)) return [];
+      throw err;
+    }(notionRichTextToString(row.properties?.EntityId?.rich_text || []));
       const pageId = notionRichTextToString(row.properties?.PageId?.rich_text || []);
       if (name && pageId) entries.push({ name, pageId, url: row.properties?.Url?.url || "" });
     }
