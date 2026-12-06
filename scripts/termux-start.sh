@@ -4,6 +4,8 @@
 # agent. Runs INSIDE Termux.
 #
 #   bash termux-start.sh          install deps, ask for config once, run agent
+#   bash termux-start.sh run auto   no phone approval taps (TERMUX_APPROVAL=off)
+#   bash termux-start.sh run all    tap required for every job (TERMUX_APPROVAL=all)
 #   bash termux-start.sh bg       same, but in a detached tmux session
 #   bash termux-start.sh stop     stop the tmux session
 #   bash termux-start.sh config   re-enter the server URL / secret
@@ -121,11 +123,21 @@ start_bg() {
     echo "Already running (tmux session '$SESSION')."
     return
   fi
-  tmux new-session -d -s "$SESSION" "bash '$SELF' run"
+  tmux new-session -d -s "$SESSION" "bash '$SELF' run $MODE_ARG"
   echo "Started in tmux session '$SESSION'."
   echo "View logs:  tmux attach -t $SESSION   (detach with Ctrl-b then d)"
   echo "Stop:       bash $SELF stop"
 }
+
+# Optional approval mode: `agent auto` / `agent all` (also works with bg).
+MODE_ARG="${2:-}"
+case "$MODE_ARG" in
+  "") ;;
+  auto|--auto) MODE_ARG=auto; export TERMUX_APPROVAL=off ;;
+  all|--all)   MODE_ARG=all;  export TERMUX_APPROVAL=all ;;
+  *) echo "Unknown option '$MODE_ARG'. Use: auto | all" >&2; exit 2 ;;
+esac
+[ "$MODE_ARG" = auto ] && echo "AUTO-APPROVE ON: commands run with no tap on the phone." >&2
 
 case "${1:-run}" in
   run)    install_deps; run_agent ;;
@@ -133,5 +145,5 @@ case "${1:-run}" in
   stop)   tmux kill-session -t "$SESSION" && echo "Stopped." ;;
   config) configure ;;
   update) install_deps; ensure_agent force; echo "Agent updated." ;;
-  *)      echo "Usage: bash termux-start.sh [run|bg|stop|config|update]" >&2; exit 2 ;;
+  *)      echo "Usage: bash termux-start.sh [run|bg|stop|config|update] [auto|all]" >&2; exit 2 ;;
 esac
