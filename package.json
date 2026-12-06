@@ -6,7 +6,7 @@
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",
   "engines": {
-    "node": ">=22.19"
+    "node": "24.x"
   },
   "scripts": {
     "start": "node server.js",
