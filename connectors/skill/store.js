@@ -155,7 +155,9 @@ export async function listSkills() {
     } catch (err) {
       if (isMissingTagOption(err)) return [];
       throw err;
-    }(notionRichTextToString(row.properties?.EntityId?.rich_text || []));
+    }
+    for (const row of data?.results || []) {
+      const name = nameFromEntityId(notionRichTextToString(row.properties?.EntityId?.rich_text || []));
       const pageId = notionRichTextToString(row.properties?.PageId?.rich_text || []);
       if (name && pageId) entries.push({ name, pageId, url: row.properties?.Url?.url || "" });
     }
