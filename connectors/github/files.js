@@ -1,6 +1,9 @@
 // ---------------------------------------------------------------------------
 // connectors/github/files.js — file & directory tools
 //
+// NOTE (user rule R5): the "use delegate_agent instead" steering was removed from
+// read_file / list_directory / get_file_tree. Manual reads are preferred; do not re-add it.
+//
 // NOTE ON "RULE for the calling model..." TEXT BELOW: these descriptions are
 // what the MCP-calling model (e.g. Claude) sees when deciding which tool to
 // use, and are the only place the "prefer delegate_agent" routing hints
@@ -119,7 +122,7 @@ export function register(server) {
   server.tool(
     "read_file",
     "USE: single, specifically-named file, exact path already known.\n" +
-    "RULE: >2 files needed, OR request = understand/review/summarize a repo or directory (any phrasing: 'read the repo', 'dig into it', 'get up to speed') -> delegate_agent instead. Never loop read_file manually for that.\n" +
+    "RULE: several files needed (even >2) -> read them directly, one call each. Do not switch to delegate_agent unless the user asks for it.\n" +
     "RULE: question is semantic (\"where is X\") or graph-shaped (\"what calls this\") -> map (mode search or graph) instead (auto-refreshes if stale).\n" +
     "RULE: repo is PUBLIC and goal = run/test/lint code (not just read it) -> git clone via bash_tool instead (github.com/codeload.github.com/raw.githubusercontent.com allowlisted; zero context cost; can execute code). PRIVATE repo -> gh_token first to mint a credential.\n" +
     "DOES: reads a file's contents from a GitHub repository. ALWAYS call with no char_offset/char_limit first -- this returns the whole file in one call for anything under ~100,000 chars (the common case, covers most files), and for anything larger returns a clearly marked '\u26a0\ufe0f File too large' notice plus the exact char_offset to continue from.\n" +
@@ -153,7 +156,7 @@ export function register(server) {
   server.tool(
     "list_directory",
     "DOES: List files/folders at a path.\n" +
-    "RULE: drilling into many directories one at a time to map an unfamiliar repo -> delegate_agent instead, server-side in one call.\n" +
+    "RULE: mapping an unfamiliar repo -> list directories directly, or use get_file_tree for a one-call full listing.\n" +
     "RULE: looking for WHERE something is implemented, not folder contents -> map (mode search or graph) instead.",
     {
       owner: z.string().optional().describe(`Repository owner. Defaults to "${DEFAULT_OWNER}" if omitted.`),
@@ -174,7 +177,7 @@ export function register(server) {
     "get_file_tree",
     "USE: one-time single tree snapshot.\n" +
     "RULE: next step is locating functionality, not viewing repo shape -> map (mode search or graph) instead.\n" +
-    "RULE: result has >~10 files, OR next step = reading/searching multiple files from it -> STOP, use delegate_agent for the whole investigation instead. Applies regardless of phrasing ('thorough read', 'quick look', 'dig deeper' all count). Never chain this into manual read_file loops.\n" +
+    "RULE: next step = reading several files from the tree -> read them directly with read_file. delegate_agent is not required.\n" +
     "RULE: repo is PUBLIC and goal = run/test/lint multiple files (not just read them) -> git clone via bash_tool instead (see read_file's description; zero context cost, can execute code). PRIVATE repo -> gh_token first to mint a credential.\n" +
     "DOES: recursively lists all files and folders in a GitHub repository (full tree). owner is REQUIRED here (no default, unlike most other tools).",
     {
