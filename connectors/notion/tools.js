@@ -1234,6 +1234,15 @@ export async function doCheckpoint(args) {
   return run(0);
 }
 
+// Index of the commit-log marker paragraph before the checkpoint start
+// marker (block index `startIdx`), or -1 when there is none.
+function findCommitLogMarkerIndex(blocks, startIdx) {
+  for (let i = 0; i < startIdx; i++) {
+    if (blocks[i].type === "paragraph" && isCommitLogMarkerText(notionBlockPlainText(blocks[i]))) return i;
+  }
+  return -1;
+}
+
 async function doCheckpointUnlocked({ action, notes, key = "checkpoint-latest", to, edits, start, end, ids, overwrite, pre, _retried }) {
   if (typeof action === "string" && action.startsWith("todo_")) {
     if (!["todo_add", "todo_done", "todo_doing", "todo_list", "todo_clear"].includes(action)) {
@@ -1441,13 +1450,7 @@ async function doCheckpointUnlocked({ action, notes, key = "checkpoint-latest", 
         const range = findCheckpointRange(blocks);
         if (range) {
           const startIdx = blocks.findIndex(b => b.id === range.startBlockId);
-          let logMarkerIdx = -1;
-          for (let i = 0; i < startIdx; i++) {
-            if (blocks[i].type === "paragraph" && isCommitLogMarkerText(notionBlockPlainText(blocks[i]))) {
-              logMarkerIdx = i;
-              break;
-            }
-          }
+          const logMarkerIdx = findCommitLogMarkerIndex(blocks, startIdx);
           if (logMarkerIdx === -1) {
             if (startIdx > 0) {
               await appendBlocks(existing.pageId, [textBlock(COMMIT_LOG_MARKER_TEXT)], { after: blocks[startIdx - 1].id });
@@ -1479,13 +1482,7 @@ async function doCheckpointUnlocked({ action, notes, key = "checkpoint-latest", 
     }
     const startIdx = blocks.findIndex(b => b.id === range.startBlockId);
     let logSection = "";
-    let mIdx = -1;
-    for (let i = 0; i < startIdx; i++) {
-      if (blocks[i].type === "paragraph" && isCommitLogMarkerText(notionBlockPlainText(blocks[i]))) {
-        mIdx = i;
-        break;
-      }
-    }
+    const mIdx = findCommitLogMarkerIndex(blocks, startIdx);
     if (mIdx !== -1) {
       const logBlocks = blocks.slice(mIdx + 1, startIdx).filter(b => b.type === "paragraph");
       if (logBlocks.length > 0) {
@@ -1514,13 +1511,7 @@ async function doCheckpointUnlocked({ action, notes, key = "checkpoint-latest", 
       return "No checkpoint found.";
     }
     const startIdx = blocks.findIndex(b => b.id === range.startBlockId);
-    let mIdx = -1;
-    for (let i = 0; i < startIdx; i++) {
-      if (blocks[i].type === "paragraph" && isCommitLogMarkerText(notionBlockPlainText(blocks[i]))) {
-        mIdx = i;
-        break;
-      }
-    }
+    const mIdx = findCommitLogMarkerIndex(blocks, startIdx);
     if (mIdx === -1) {
       return "No commit log marker found; nothing to clear.";
     }
