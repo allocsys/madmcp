@@ -442,7 +442,7 @@ export async function doCreatePage(args) {
 
 // lean: skip the fuzzy-dedup and link-candidate searches (mem0 sync creates
 // pages from titles only, where both would be noise and cost ~6+ calls).
-async function doCreatePageUnlocked({ parent_id, parent_type, title, content, entity_id, status, relations, one_off, properties, awaitEmbed, lean, index_tags }) {
+async function doCreatePageUnlocked({ parent_id, parent_type, title, content, entity_id, status, relations, one_off, properties, awaitEmbed, lean, index_tags, skipEmbed }) {
   if (!entity_id && !one_off) {
     throw new Error(`Refusing to create "${title}" without a tracking decision -- pass either entity_id (if this represents an ongoing/stable thing that should be deduped and indexed) or one_off: true (if it's genuinely disposable, e.g. a scratch note or test page). This is a deliberate choice, not a bug -- see notion_create's entity_id and one_off param descriptions.`);
   }
@@ -598,7 +598,8 @@ async function doCreatePageUnlocked({ parent_id, parent_type, title, content, en
   // fully in hand here (unlike doUpdatePage, which has to re-read the
   // page), so no extra Notion round trip is needed to embed it -- the only
   // added cost is waiting on the worker+Gemini call itself.
-  await embedAfter(triggerNotionEmbed({ page_id: data.id, content: [title, content].filter(Boolean).join("\n") }), awaitEmbed);
+  // skipEmbed: checkpoints are session notes, not search targets, and later saves never re-embed, so a vector written here would only go stale.
+  if (!skipEmbed) await embedAfter(triggerNotionEmbed({ page_id: data.id, content: [title, content].filter(Boolean).join("\n") }), awaitEmbed);
 
   return { skipped: false, id: data.id, url: data.url, title, markerCount: markerBlocks.length, relationCount: relationBlocks.length, entity_id, status, indexError, linkCandidates, autoRelations, possibleDuplicates };
 }
@@ -1215,7 +1216,7 @@ async function doTodo({ action, notes, key, ids }) {
   return `${msg} ${openTodoCount(result)} open.`;
 }
 
-export async function doCheckpoint({ action, notes, key = "checkpoint-latest", to, edits, start, end, ids, pre }) {
+export async function doCheckpoint({ action, notes, key = "checkpoint-latest", to, edits, start, end, ids, pre, _retried }) {
   if (typeof action === "string" && action.startsWith("todo_")) {
     if (!["todo_add", "todo_done", "todo_doing", "todo_list", "todo_clear"].includes(action)) {
       throw new Error(`Invalid checkpoint action: "${action}".`);
@@ -1385,8 +1386,20 @@ export async function doCheckpoint({ action, notes, key = "checkpoint-latest", t
         content: contentText,
         // Marks the Entity Index row so `list` is one filtered query.
         index_tags: [CHECKPOINT_INDEX_TAG],
+        // Checkpoints skip fuzzy-dedup, auto-relations and embedding.
+        lean: true,
+        skipEmbed: true,
       });
-      return `Checkpoint saved successfully.\nURL: ${created.url}`;
+      if (created.skipped) {
+        // Lost a create race: another save made this key's page first and no
+        // notes were written here. Retry once as an update of that page.
+        if (_retried) {
+          throw new Error(`Checkpoint "${key}" was NOT saved: its page already exists (${created.existingUrl || created.existingId}) and could not be updated. Run the save again.`);
+        }
+        return doCheckpoint({ action: "save", notes, key, _retried: true });
+      }
+      const indexWarning = created.indexError ? `\n⚠️ Saved, but the index entry could not be written (${created.indexError}); the checkpoint may be missing from 'list' until it is saved again.` : "";
+      return `Checkpoint saved successfully.\nURL: ${created.url}${indexWarning}`;
     }
 
     // One block read serves the range write AND the commit-log maintenance below:
