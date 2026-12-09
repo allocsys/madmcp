@@ -143,8 +143,8 @@ describe("Notion checkpoint park / unpark", () => {
   it("park does not blank the source when the copy target shares its page", async () => {
     mockNotion({
       pages: { "page-active": checkpointBlocks("active", "Shared notes") },
-      // 1 source lookup, 2 target lookup (save), 3 target lookup (share guard).
-      indexResults: ["page-active", "page-active", "page-active"],
+      // 1 source lookup, 2 target check, 3 target lookup (save), 4 target lookup (share guard).
+      indexResults: ["page-active", "page-active", "page-active", "page-active"],
     });
 
     const result = await doCheckpoint({ action: "park", to: "checkpoint2" });
@@ -202,6 +202,45 @@ describe("Notion checkpoint park / unpark", () => {
     const childTexts = pageCreateCalls()[0][1].body.children.map(blockText);
     expect(childTexts.some((t) => t.includes("Only these notes"))).toBe(true);
     expect(childTexts.some((t) => t.includes("abc1234"))).toBe(false);
+  });
+
+  it("park refuses to overwrite a target that already has notes", async () => {
+    mockNotion({
+      pages: {
+        "page-active": checkpointBlocks("active", "Active notes"),
+        "page-target": checkpointBlocks("target", "Existing target notes"),
+      },
+      indexResults: ["page-active", "page-target"],
+    });
+
+    await expect(doCheckpoint({ action: "park", to: "checkpoint2" })).rejects.toThrow(/already has notes/);
+    expect(pageCreateCalls().length).toBe(0);
+    expect(deleteCalls().length).toBe(0);
+  });
+
+  it("park overwrites a target with notes when overwrite is true", async () => {
+    mockNotion({
+      pages: {
+        "page-active": checkpointBlocks("active", "Active notes"),
+        "page-target": checkpointBlocks("target", "Existing target notes"),
+      },
+      indexResults: ["page-active", "page-target", "page-target"],
+    });
+
+    const result = await doCheckpoint({ action: "park", key: "checkpoint-x", to: "checkpoint2", overwrite: true });
+
+    expect(result).toContain('Parked "checkpoint-x" -> "checkpoint2"');
+    expect(finalNoteTexts(client.notionRequest.mock.calls, "page-target", lastPages["page-target"])).toEqual(["Active notes"]);
+  });
+
+  it("save refuses a key that belongs to a page without checkpoint markers", async () => {
+    mockNotion({
+      pages: { "page-other": [para("b1", "Some unrelated page text")] },
+      indexResults: ["page-other"],
+    });
+
+    await expect(doCheckpoint({ action: "save", key: "some-entity", notes: "x" })).rejects.toThrow(/without checkpoint markers/);
+    expect(client.notionRequest).not.toHaveBeenCalledWith(expect.stringMatching(/^\/blocks\/page-other\/children$/), expect.objectContaining({ method: "PATCH" }));
   });
 
   it("park requires 'to'", async () => {

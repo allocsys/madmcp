@@ -1234,7 +1234,7 @@ export async function doCheckpoint(args) {
   return run(0);
 }
 
-async function doCheckpointUnlocked({ action, notes, key = "checkpoint-latest", to, edits, start, end, ids, pre, _retried }) {
+async function doCheckpointUnlocked({ action, notes, key = "checkpoint-latest", to, edits, start, end, ids, overwrite, pre, _retried }) {
   if (typeof action === "string" && action.startsWith("todo_")) {
     if (!["todo_add", "todo_done", "todo_doing", "todo_list", "todo_clear"].includes(action)) {
       throw new Error(`Invalid checkpoint action: "${action}".`);
@@ -1350,6 +1350,11 @@ async function doCheckpointUnlocked({ action, notes, key = "checkpoint-latest", 
     if (to === key) throw new Error(`park: 'to' must differ from the source key ("${key}").`);
     const source = await readCheckpointNotesWithPage(key);
     if (source === null) return `No checkpoint found for key "${key}"; nothing parked.`;
+    // Refuse to silently replace notes already saved under `to` (audit #5).
+    const target = await readCheckpointNotesWithPage(to);
+    if (target && target.pageId !== source.pageId && target.text.trim() && target.text !== source.text && !overwrite) {
+      throw new Error(`park: "${to}" already has notes; nothing parked. Pass overwrite: true to replace them, or pick another 'to'.`);
+    }
     const saved = await doCheckpointUnlocked({ action: "save", notes: source.text, key: to });
     if (key !== "checkpoint-latest") {
       return `Parked "${key}" -> "${to}". Source left untouched.\n${saved}`;
@@ -1423,6 +1428,11 @@ async function doCheckpointUnlocked({ action, notes, key = "checkpoint-latest", 
     // One block read serves the range write AND the commit-log maintenance below:
     // the log sits before the start marker, which the notes write never touches.
     const blocks = pre?.blocks ?? await readAllBlocks(existing.pageId);
+    // The key matched a page that is not a checkpoint (shared Entity Index
+    // namespace, audit #3): writing would append checkpoint markers into it.
+    if (!pre && blocks.length && !findCheckpointRange(blocks)) {
+      throw new Error(`Checkpoint "${key}" was NOT saved: that key belongs to an existing page without checkpoint markers (${existing.url || existing.pageId}). Use another key.`);
+    }
     await replaceCheckpointRange({ page_id: existing.pageId, contentLines: notesLines, updated_at, blocks });
 
     let logWarning = "";
@@ -1591,7 +1601,7 @@ export function register(server) {
 
   server.tool(
     "checkpoint",
-    "Session handoff notes stored in Notion, one checkpoint per 'key' (default 'checkpoint-latest'). Pick: to-dos/steps -> todo_*; small note changes -> append/edit/replace_block/delete_block; full rewrite -> save.\nNotes: load | save(notes) | append(notes) | edit(edits) | replace_block(start,end?,notes) | delete_block(start,end?)\nTodos: todo_add(notes, one per line) | todo_done(ids) | todo_doing(ids) | todo_list (open only) | todo_clear (drops done)\nOther: list (all keys) | park(key,to) copies notes to 'to' (parking checkpoint-latest blanks it) | unpark(key) moves a parked key into checkpoint-latest | clear_log (commit log only)\nload on the default key also shows recent GitHub commits made via this server.\nWARNING: save replaces ALL notes; unpark overwrites checkpoint-latest.",
+    "Session handoff notes stored in Notion, one checkpoint per 'key' (default 'checkpoint-latest'). Pick: to-dos/steps -> todo_*; small note changes -> append/edit/replace_block/delete_block; full rewrite -> save.\nNotes: load | save(notes) | append(notes) | edit(edits) | replace_block(start,end?,notes) | delete_block(start,end?)\nTodos: todo_add(notes, one per line) | todo_done(ids) | todo_doing(ids) | todo_list (open only) | todo_clear (drops done)\nOther: list (all keys) | park(key,to,overwrite?) copies notes to 'to', refusing if it has notes (parking checkpoint-latest blanks it) | unpark(key) moves a parked key into checkpoint-latest | clear_log (commit log only)\nload on the default key also shows recent GitHub commits made via this server.\nWARNING: save replaces ALL notes; unpark overwrites checkpoint-latest.",
     {
       action: z.enum(["save", "load", "clear_log", "park", "unpark", "edit", "append", "replace_block", "delete_block", "list", "todo_add", "todo_done", "todo_doing", "todo_list", "todo_clear"]).describe("Operation to run (see tool description)."),
       to:     z.string().optional().describe("park: target key, e.g. 'checkpoint2'."),
@@ -1605,10 +1615,11 @@ export function register(server) {
       notes:  z.string().optional().describe("save: full text. append: lines to add. replace_block: replacement lines. todo_add: one todo per line."),
       ids:    z.array(z.number().int().min(1)).optional().describe("todo_done/todo_doing: todo numbers, e.g. [2, 3]."),
       key:    z.string().optional().describe("Checkpoint name (default 'checkpoint-latest')."),
+      overwrite: z.boolean().optional().describe("park: replace notes already saved under 'to' (default: refuse)."),
     },
-    async ({ action, notes, key, to, edits, start, end, ids }) => {
+    async ({ action, notes, key, to, edits, start, end, ids, overwrite }) => {
       try {
-        const text = await doCheckpoint({ action, notes, key, to, edits, start, end, ids });
+        const text = await doCheckpoint({ action, notes, key, to, edits, start, end, ids, overwrite });
         return { content: [{ type: "text", text }] };
       } catch (err) {
         return { content: [{ type: "text", text: err.message }], isError: true };
