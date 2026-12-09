@@ -11,7 +11,7 @@ export function register(server) {
   server.tool(
     "delegate_agent",
     "DOES: Open-ended, multi-step READ-ONLY investigation across GitHub/Notion/Cloudflare -- Gemini runs its own server-side loop (bounded by max_steps) reading files/trees/commits/logs/pages across as many turns as needed, cross-checks claims BETWEEN sources, flags discrepancies, returns one synthesized answer.\n" +
-    "RULE: default choice for multi-file or open-ended investigation -- prefer over manual read_file/get_file_tree/list_directory loops UNLESS you need exactly one named file.\n" +
+    "RULE: opt-in. Prefer manual read_file/get_file_tree/list_directory/notion_read for known files and small tasks. Use this only for broad open-ended or cross-source investigations, or when the user asks for it.\n" +
     "RULE: question is semantic/graph-shaped on an already-scanned repo -> map (mode search or graph) instead (single query, cheaper). Use this for open-ended or cross-source investigations only.\n" +
     "NOT: web access -> use delegate_research (task param, wide mode) instead. NOT: any write -> read-only by design.\n" +
     "USE FOR: e.g. 'why is CI failing on PR #42', 'summarize what changed in this repo over the last week' -- cases needing 5-10+ manual cross-system calls otherwise.\n" +
