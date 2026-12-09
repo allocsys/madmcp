@@ -1174,7 +1174,7 @@ async function doTodo({ action, notes, key, ids }) {
   if (current === null) {
     if (action !== "todo_add") return `No checkpoint found for key "${key}"; no todos.`;
     const { lines, ids: newIds } = addTodos([], contentToLines(notes));
-    await doCheckpoint({ action: "save", notes: lines.join("\n"), key });
+    await doCheckpointUnlocked({ action: "save", notes: lines.join("\n"), key });
     return `Added ${newIds.map((i) => `#${i}`).join(", ")} (created "${key}").`;
   }
   if (!current.plain) {
@@ -1212,11 +1212,29 @@ async function doTodo({ action, notes, key, ids }) {
     result = r.lines;
     msg = `Cleared ${r.removed} done todo${r.removed === 1 ? "" : "s"}.`;
   }
-  await doCheckpoint({ action: "save", notes: result.join("\n"), key, pre: current });
+  await doCheckpointUnlocked({ action: "save", notes: result.join("\n"), key, pre: current });
   return `${msg} ${openTodoCount(result)} open.`;
 }
 
-export async function doCheckpoint({ action, notes, key = "checkpoint-latest", to, edits, start, end, ids, pre, _retried }) {
+// Every checkpoint action except `list` runs under a per-key lock, so two
+// parallel edit/append/todo/save calls on one key can't read the same notes and
+// overwrite each other, or patch blocks the other just deleted. park/unpark
+// touch two keys: both are locked, always in sorted order (no deadlock). The
+// lock is not reentrant, so the actions below call doCheckpointUnlocked
+// internally (a nested doCheckpoint would wait on its own lock forever).
+export async function doCheckpoint(args) {
+  if (args?.action === "list") return doCheckpointUnlocked(args);
+  const keys = new Set([args?.key || "checkpoint-latest"]);
+  if (args?.action === "park" && args.to) keys.add(args.to);
+  if (args?.action === "unpark") keys.add("checkpoint-latest");
+  const ordered = [...keys].sort();
+  const run = (i) => (i === ordered.length
+    ? doCheckpointUnlocked(args)
+    : withLock(`checkpoint:${ordered[i]}`, () => run(i + 1)));
+  return run(0);
+}
+
+async function doCheckpointUnlocked({ action, notes, key = "checkpoint-latest", to, edits, start, end, ids, pre, _retried }) {
   if (typeof action === "string" && action.startsWith("todo_")) {
     if (!["todo_add", "todo_done", "todo_doing", "todo_list", "todo_clear"].includes(action)) {
       throw new Error(`Invalid checkpoint action: "${action}".`);
@@ -1268,7 +1286,7 @@ export async function doCheckpoint({ action, notes, key = "checkpoint-latest", t
       else replaced += e.replace_all ? count : 1;
     }
     if (text === current.text) return `Edit made no change to "${key}"; nothing written.`;
-    const saved = await doCheckpoint({ action: "save", notes: text, key, pre: current });
+    const saved = await doCheckpointUnlocked({ action: "save", notes: text, key, pre: current });
     return `Edited "${key}": ${replaced} replacement${replaced === 1 ? "" : "s"}, ${deleted} deletion${deleted === 1 ? "" : "s"}.\n${saved}`;
   }
   if (action === "replace_block" || action === "delete_block") {
@@ -1298,7 +1316,7 @@ export async function doCheckpoint({ action, notes, key = "checkpoint-latest", t
     } catch (err) {
       throw new Error(`${action} aborted, nothing written — ${err.message}`, { cause: err });
     }
-    const saved = await doCheckpoint({ action: "save", notes: edit.lines.join("\n"), key, pre: current });
+    const saved = await doCheckpointUnlocked({ action: "save", notes: edit.lines.join("\n"), key, pre: current });
     const span = edit.from === edit.to ? `line ${edit.from}` : `lines ${edit.from}-${edit.to}`;
     return `${action === "delete_block" ? "Deleted" : "Replaced"} ${span} of "${key}" (${edit.removed} removed, ${edit.added} added).\n${saved}`;
   }
@@ -1319,7 +1337,7 @@ export async function doCheckpoint({ action, notes, key = "checkpoint-latest", t
     }
     const text = current.text.trim() ? `${current.text}\n${notes}` : notes;
     const added = notes.split("\n").filter(Boolean).length;
-    const saved = await doCheckpoint({ action: "save", notes: text, key, pre: current });
+    const saved = await doCheckpointUnlocked({ action: "save", notes: text, key, pre: current });
     return `Appended ${added} line${added === 1 ? "" : "s"} to "${key}".\n${saved}`;
   }
   if (action === "park") {
@@ -1332,7 +1350,7 @@ export async function doCheckpoint({ action, notes, key = "checkpoint-latest", t
     if (to === key) throw new Error(`park: 'to' must differ from the source key ("${key}").`);
     const source = await readCheckpointNotesWithPage(key);
     if (source === null) return `No checkpoint found for key "${key}"; nothing parked.`;
-    const saved = await doCheckpoint({ action: "save", notes: source.text, key: to });
+    const saved = await doCheckpointUnlocked({ action: "save", notes: source.text, key: to });
     if (key !== "checkpoint-latest") {
       return `Parked "${key}" -> "${to}". Source left untouched.\n${saved}`;
     }
@@ -1355,7 +1373,7 @@ export async function doCheckpoint({ action, notes, key = "checkpoint-latest", t
     if (!key || key === "checkpoint-latest") throw new Error("unpark requires 'key' (the parked checkpoint to restore, e.g. \"checkpoint2\").");
     const parked = await readCheckpointNotes(key);
     if (parked === null) return `No checkpoint found for key "${key}"; nothing restored.`;
-    const saved = await doCheckpoint({ action: "save", notes: parked, key: "checkpoint-latest" });
+    const saved = await doCheckpointUnlocked({ action: "save", notes: parked, key: "checkpoint-latest" });
     const retired = await retireParkedKey(key, "checkpoint-latest");
     return `Unparked "${key}" -> "checkpoint-latest" (previous active notes were overwritten). ${retired}\n${saved}`;
   }
@@ -1396,7 +1414,7 @@ export async function doCheckpoint({ action, notes, key = "checkpoint-latest", t
         if (_retried) {
           throw new Error(`Checkpoint "${key}" was NOT saved: its page already exists (${created.existingUrl || created.existingId}) and could not be updated. Run the save again.`);
         }
-        return doCheckpoint({ action: "save", notes, key, _retried: true });
+        return doCheckpointUnlocked({ action: "save", notes, key, _retried: true });
       }
       const indexWarning = created.indexError ? `\n⚠️ Saved, but the index entry could not be written (${created.indexError}); the checkpoint may be missing from 'list' until it is saved again.` : "";
       return `Checkpoint saved successfully.\nURL: ${created.url}${indexWarning}`;
