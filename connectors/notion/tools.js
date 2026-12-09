@@ -1404,8 +1404,8 @@ async function doCheckpointUnlocked({ action, notes, key = "checkpoint-latest", 
 
     if (!existing) {
       const contentLines = logForKey
-        ? [COMMIT_LOG_MARKER_TEXT, buildCheckpointStartText(updated_at), ...notesLines, "\u2705 End synced checkpoint"]
-        : [buildCheckpointStartText(updated_at), ...notesLines, "\u2705 End synced checkpoint"];
+        ? [COMMIT_LOG_MARKER_TEXT, buildCheckpointStartText(updated_at), ...notesLines.filter(Boolean), "\u2705 End synced checkpoint"]
+        : [buildCheckpointStartText(updated_at), ...notesLines.filter(Boolean), "\u2705 End synced checkpoint"];
       const contentText = contentLines.join("\n");
       const created = await doCreatePage({
         parent_id: NOTION_SYNC_PARENT_PAGE_ID,
