@@ -70,9 +70,18 @@ None of these come from a provider either — they're the connection details for
   openssl rand -hex 32
   ```
   Must be set to the **same value** in two places: this server's env (so it can authenticate to the worker) and the worker's own env on Railway (so it knows which callers to accept). Set both together — updating one without the other breaks scan requests with a 401.
-- **`REPO_MAP_DATABASE_URL`** — a Postgres connection string for a **read-only** Neon role (conventionally named `repo_map_reader`), separate from the worker's own read-write `DATABASE_URL`. `map.query`'s search/graph modes query Neon directly from this server rather than round-tripping through the worker, so this needs its own credential. Rotate it by resetting the role's password in the Neon console/API and pasting the new connection string here — the worker is unaffected since it uses a different (read-write) role entirely.
+- **`REPO_MAP_DATABASE_URL`** — a Postgres connection string for a **read-only** Neon role (conventionally named `repo_map_ro`), separate from the worker's own read-write `DATABASE_URL`. `map.query`'s search/graph modes query Neon directly from this server rather than round-tripping through the worker, so this needs its own credential. Rotate it by resetting the role's password in the Neon console/API and pasting the new connection string here — the worker is unaffected since it uses a different (read-write) role entirely.
 
-> **Rotation note:** both `REPO_MAP_SHARED_SECRET` and the `repo_map_reader` password are plain secrets with no expiry — rotate them periodically the same way you would any other long-lived credential. After rotating either one, this server needs a fresh deployment to pick up the new env var value (Vercel doesn't auto-redeploy on an env var edit the way Railway does); trigger one manually from the dashboard or CLI.
+> **Creating the read-only role:** do NOT create it in the Neon console: console-created roles join `neon_superuser` (granted by `cloud_admin`), which only Neon can revoke, so the role would not be read-only. Create it with SQL instead, then grant SELECT on each table madmcp reads:
+> ```sql
+> CREATE ROLE repo_map_ro LOGIN PASSWORD '...' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+> GRANT CONNECT ON DATABASE neondb TO repo_map_ro;
+> GRANT USAGE ON SCHEMA public TO repo_map_ro;
+> GRANT SELECT ON public.chunks, public.edges, public.files, public.repos, public.symbols, public.notion_page_embeddings TO repo_map_ro;
+> ```
+> Grants are not automatic: a new table that madmcp reads needs its own `GRANT SELECT ... TO repo_map_ro`, or the query fails with a permission error. `scan_jobs` is deliberately not granted (worker-only).
+
+> **Rotation note:** both `REPO_MAP_SHARED_SECRET` and the `repo_map_ro` password are plain secrets with no expiry — rotate them periodically the same way you would any other long-lived credential. After rotating either one, this server needs a fresh deployment to pick up the new env var value (Vercel doesn't auto-redeploy on an env var edit the way Railway does); trigger one manually from the dashboard or CLI.
 
 ---
 
