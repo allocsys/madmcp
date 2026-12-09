@@ -399,6 +399,12 @@ export const COMMIT_LOG_ENABLED = process.env.COMMIT_LOG_ENABLED !== "false";
 // rather than merely mid-rollout.
 export const CODE_EXEC_ENABLED = process.env.CODE_EXEC_ENABLED === "true";
 
+// Mem0 MCP tools (mem0_find/inspect/write/delete) and sync_mem0_to_notion.
+// DEFAULT OFF -- set MEM0_TOOLS_ENABLED=true to register them again. The code in
+// connectors/mem/ and connectors/sync/ is kept; only server.js registration is
+// gated. delegate_agent's internal mem0_search is unaffected.
+export const MEM0_TOOLS_ENABLED = process.env.MEM0_TOOLS_ENABLED === "true";
+
 // Termux connector (connectors/termux/, docs/TERMUX.md): lets an agent run
 // commands on the owner's phone via a polling agent. DEFAULT ON -- set
 // TERMUX_ENABLED=false to turn it off, which makes register() a no-op and stops
