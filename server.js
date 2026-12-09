@@ -9,7 +9,7 @@ import rateLimit from "express-rate-limit";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 
-import { GITHUB_TOKEN, NOTION_TOKEN, MEM0_API_KEY, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, CONTEXT7_API_KEY, GEMINI_API_KEY, JULES_API_KEY, MCP_SHARED_KEY, IP_ALLOWLIST_ENABLED, ALLOWED_IP_RANGES, TRUST_PROXY_HOPS, GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID, GITHUB_APP_PRIVATE_KEY, DELEGATE_AGENT_ASYNC, EDITOR_AGENT_ASYNC, REPO_MAP_WORKER_URL, REPO_MAP_SHARED_SECRET, REPO_MAP_DATABASE_URL, TERMUX_ENABLED } from "./config.js";
+import { GITHUB_TOKEN, NOTION_TOKEN, MEM0_API_KEY, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, CONTEXT7_API_KEY, GEMINI_API_KEY, JULES_API_KEY, MCP_SHARED_KEY, IP_ALLOWLIST_ENABLED, ALLOWED_IP_RANGES, TRUST_PROXY_HOPS, GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID, GITHUB_APP_PRIVATE_KEY, DELEGATE_AGENT_ASYNC, EDITOR_AGENT_ASYNC, REPO_MAP_WORKER_URL, REPO_MAP_SHARED_SECRET, REPO_MAP_DATABASE_URL, TERMUX_ENABLED, MEM0_TOOLS_ENABLED } from "./config.js";
 import { isQStashConfigured, isEditorQStashConfigured } from "./connectors/delegate/qstash_client.js";
 import { safeEqual, isIpInCidr, getClientIp } from "./connectors/security.js";
 import * as github     from "./connectors/github/tools.js";
@@ -46,14 +46,14 @@ export function createMcpServer() {
   github.register(server);
   resource.register(server);
   notion.register(server);
-  mem0.register(server);
+  if (MEM0_TOOLS_ENABLED) mem0.register(server); // off by default; set MEM0_TOOLS_ENABLED=true
   fetch.register(server);
   cloudflare.register(server);
   context7.register(server);
   agent.register(server);
   research.register(server);
   frontend.register(server);
-  sync.register(server);
+  if (MEM0_TOOLS_ENABLED) sync.register(server); // mem0 -> Notion sync, same flag
   jules.register(server);
   repomap.register(server);
   termux.register(server); // no-op unless TERMUX_ENABLED=true
