@@ -25,7 +25,6 @@ import { paginateText } from "../output.js";
 import { resolveRange, applyLineEdit, contentToLines } from "./block_range.js";
 import { addTodos, setTodoState, listOpenTodos, openTodoCount, clearDoneTodos } from "./todo.js";
 import { register as registerChartTool } from "./chart_tool.js";
-import { register as registerSkillTool } from "../skill/index.js";
 
 // Phase 2 (plan-madmcp-notion-overhaul on Notion) -- re-reads a page's
 // current title+content and fires it at the embed-on-write endpoint.
@@ -2103,7 +2102,4 @@ export function register(server) {
 
   // Native Notion charts (Views API) -- see connectors/notion/chart_tool.js.
   registerChartTool(server);
-
-  // Standalone skill tool -- see connectors/skill/index.js.
-  registerSkillTool(server);
 }
