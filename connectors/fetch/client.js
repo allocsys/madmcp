@@ -18,6 +18,9 @@ import net from "node:net";
 import { Agent, fetch as undiciFetch } from "undici";
 
 const MAX_REDIRECTS = 5;
+// Caller headers that are safe to resend to a different origin. Everything else
+// (Authorization, Cookie, API-key headers under any name) is dropped.
+const CROSS_ORIGIN_SAFE_HEADERS = new Set(["accept", "accept-language", "content-type", "user-agent"]);
 
 function isPrivateIPv4(ip) {
   const parts = ip.split(".").map(Number);
@@ -140,13 +143,14 @@ export function pinnedDispatcher(address) {
 
 export async function fetchUrl(url, { method = "GET", headers = {}, body } = {}) {
   let currentUrl = url;
+  let currentHeaders = headers;
   for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount++) {
     const { parsed, address } = await assertSafeUrl(currentUrl);
     const res = await undiciFetch(parsed, {
       method,
       headers: {
         "User-Agent": "madmcp-server/2.0",
-        ...headers,
+        ...currentHeaders,
       },
       body: body === undefined ? undefined : (typeof body === "string" ? body : JSON.stringify(body)),
       redirect: "manual",
@@ -163,7 +167,14 @@ export async function fetchUrl(url, { method = "GET", headers = {}, body } = {})
         const text = await res.text();
         return { status: res.status, ok: res.ok, contentType, text };
       }
-      currentUrl = new URL(location, parsed).toString();
+      const next = new URL(location, parsed);
+      // Once dropped, headers stay dropped, even if a later hop returns to the first origin.
+      if (next.origin !== parsed.origin) {
+        currentHeaders = Object.fromEntries(
+          Object.entries(currentHeaders).filter(([name]) => CROSS_ORIGIN_SAFE_HEADERS.has(name.toLowerCase())),
+        );
+      }
+      currentUrl = next.toString();
       continue;
     }
 

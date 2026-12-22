@@ -355,3 +355,38 @@ describe("Fetch Connector - web_fetch tool", () => {
     expect(result.content[0].text).toContain("unexpected eof while reading");
   });
 });
+
+describe("Fetch Connector - headers across redirects", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    dns.lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+  });
+
+  const reply = (status, location) => ({
+    status,
+    ok: status < 300,
+    headers: { get: (name) => (name === "location" ? location : "text/plain") },
+    text: async () => "",
+  });
+  const headers = { Authorization: "Bearer x", "X-Api-Key": "k", Accept: "text/plain" };
+  const sent = (call) => undiciFetch.mock.calls[call][1].headers;
+
+  it("keeps custom headers on a same-origin redirect", async () => {
+    undiciFetch.mockResolvedValueOnce(reply(302, "/next")).mockResolvedValueOnce(reply(200));
+    await fetchUrl("https://a.example/start", { headers });
+    expect(sent(1)).toMatchObject(headers);
+  });
+
+  it("drops custom headers on a cross-origin redirect and does not restore them", async () => {
+    undiciFetch
+      .mockResolvedValueOnce(reply(302, "https://b.example/"))
+      .mockResolvedValueOnce(reply(302, "https://a.example/back"))
+      .mockResolvedValueOnce(reply(200));
+    await fetchUrl("https://a.example/start", { headers });
+    for (const call of [1, 2]) {
+      expect(sent(call)).not.toHaveProperty("Authorization");
+      expect(sent(call)).not.toHaveProperty("X-Api-Key");
+      expect(sent(call).Accept).toBe("text/plain");
+    }
+  });
+});
