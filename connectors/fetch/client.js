@@ -18,6 +18,9 @@ import net from "node:net";
 import { Agent, fetch as undiciFetch } from "undici";
 
 const MAX_REDIRECTS = 5;
+// One deadline for the whole redirect chain and body, well under Vercel's 60s maxDuration.
+const FETCH_TIMEOUT_MS = 30_000;
+const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
 // Caller headers that are safe to resend to a different origin. Everything else
 // (Authorization, Cookie, API-key headers under any name) is dropped.
 const CROSS_ORIGIN_SAFE_HEADERS = new Set(["accept", "accept-language", "content-type", "user-agent"]);
@@ -117,6 +120,29 @@ export function htmlToText(html) {
     .trim();
 }
 
+// Reads at most MAX_RESPONSE_BYTES, then cancels the rest of the download.
+async function readCappedText(res) {
+  if (!res.body) return { text: await res.text(), truncated: false };
+  const reader = res.body.getReader();
+  const chunks = [];
+  let size = 0;
+  let truncated = false;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const room = MAX_RESPONSE_BYTES - size;
+    if (value.byteLength > room) {
+      chunks.push(value.subarray(0, room));
+      truncated = true;
+      await reader.cancel();
+      break;
+    }
+    chunks.push(value);
+    size += value.byteLength;
+  }
+  return { text: new TextDecoder().decode(Buffer.concat(chunks)), truncated };
+}
+
 // A dns.lookup-compatible function that ignores whatever hostname it's asked
 // to resolve and always answers with the single pre-validated `address`.
 // Handles both the plain (err, address, family) callback form and the
@@ -144,6 +170,7 @@ export function pinnedDispatcher(address) {
 export async function fetchUrl(url, { method = "GET", headers = {}, body } = {}) {
   let currentUrl = url;
   let currentHeaders = headers;
+  const signal = globalThis.AbortSignal.timeout(FETCH_TIMEOUT_MS);
   for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount++) {
     const { parsed, address } = await assertSafeUrl(currentUrl);
     const res = await undiciFetch(parsed, {
@@ -154,6 +181,7 @@ export async function fetchUrl(url, { method = "GET", headers = {}, body } = {})
       },
       body: body === undefined ? undefined : (typeof body === "string" ? body : JSON.stringify(body)),
       redirect: "manual",
+      signal,
       dispatcher: pinnedDispatcher(address),
     });
 
@@ -164,8 +192,7 @@ export async function fetchUrl(url, { method = "GET", headers = {}, body } = {})
       const location = res.headers.get("location");
       if (!location) {
         const contentType = res.headers.get("content-type") || "";
-        const text = await res.text();
-        return { status: res.status, ok: res.ok, contentType, text };
+        return { status: res.status, ok: res.ok, contentType, ...(await readCappedText(res)) };
       }
       const next = new URL(location, parsed);
       // Once dropped, headers stay dropped, even if a later hop returns to the first origin.
@@ -179,8 +206,7 @@ export async function fetchUrl(url, { method = "GET", headers = {}, body } = {})
     }
 
     const contentType = res.headers.get("content-type") || "";
-    const text = await res.text();
-    return { status: res.status, ok: res.ok, contentType, text };
+    return { status: res.status, ok: res.ok, contentType, ...(await readCappedText(res)) };
   }
   throw new Error(`Too many redirects (> ${MAX_REDIRECTS}) while fetching ${url}.`);
 }
