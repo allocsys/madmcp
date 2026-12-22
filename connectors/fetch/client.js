@@ -40,17 +40,27 @@ function isPrivateIPv4(ip) {
   return false;
 }
 
+// Non-public IPv6 ranges. Matched numerically, so any spelling of an address is covered.
+const BLOCKED_IPV6 = new net.BlockList();
+for (const [prefix, bits] of [
+  ["::", 96],          // unspecified, loopback, IPv4-compatible
+  ["64:ff9b::", 96],   // NAT64 (can embed a private IPv4)
+  ["64:ff9b:1::", 48], // local-use NAT64
+  ["100::", 64],       // discard
+  ["2002::", 16],      // 6to4 (can embed a private IPv4)
+  ["fc00::", 7],       // unique local
+  ["fe80::", 10],      // link-local
+  ["fec0::", 10],      // site-local (deprecated)
+  ["ff00::", 8],       // multicast
+]) BLOCKED_IPV6.addSubnet(prefix, bits, "ipv6");
+
 function isPrivateIPv6(ip) {
   const lower = ip.toLowerCase();
-  if (lower === "::1") return true;                             // loopback
-  if (lower === "::") return true;                                // unspecified
-  if (lower.startsWith("fe80:")) return true;                    // link-local
-  if (lower.startsWith("fc") || lower.startsWith("fd")) return true; // unique local (fc00::/7)
   if (lower.startsWith("::ffff:")) {
-    // IPv4-mapped IPv6 — check the embedded IPv4 address too.
+    // IPv4-mapped IPv6 — check the embedded IPv4 address.
     return isPrivateIPv4(lower.slice(7));
   }
-  return false;
+  return BLOCKED_IPV6.check(lower, "ipv6");
 }
 
 function isPrivateIP(ip) {

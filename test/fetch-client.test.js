@@ -423,3 +423,21 @@ describe("Fetch Connector - timeout and size limit", () => {
     expect(undiciFetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
   });
 });
+
+describe("Fetch Connector - non-public IPv6 ranges", () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  it.each(["::1", "fe80::1", "febf::1", "fec0::1", "fd00::1", "ff02::1", "64:ff9b::a9fe:a9fe", "2002:7f00:1::", "0:0:0:0:0:0:0:1"])(
+    "blocks %s",
+    async (address) => {
+      dns.lookup.mockResolvedValue([{ address, family: 6 }]);
+      await expect(fetchUrl("https://a.example/")).rejects.toThrow("Blocked");
+    },
+  );
+
+  it("still allows a public address", async () => {
+    dns.lookup.mockResolvedValue([{ address: "2606:4700::1111", family: 6 }]);
+    undiciFetch.mockResolvedValueOnce({ status: 200, ok: true, headers: { get: () => "" }, text: async () => "ok" });
+    await expect(fetchUrl("https://a.example/")).resolves.toMatchObject({ text: "ok" });
+  });
+});
