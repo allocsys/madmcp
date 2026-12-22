@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { z } from "zod";
-import { NOTION_INDEX_DATABASE_ID, NOTION_SYNC_PARENT_PAGE_ID, COMMIT_LOG_ENABLED, NOTION_CHANGELOG_ENABLED } from "../../config.js";
+import { NOTION_INDEX_DATABASE_ID, NOTION_CHECKPOINTS_PARENT_PAGE_ID, COMMIT_LOG_ENABLED, NOTION_CHANGELOG_ENABLED } from "../../config.js";
 import {
   notionRequest, notionPageTitle, notionDatabaseTitle, notionRichTextToString,
   notionBlocksToText, buildMarkerBlocks, statusMarkerBlock, entityMarkerBlock, notionBlockPlainText, parseMarkers,
@@ -1407,7 +1407,7 @@ async function doCheckpointUnlocked({ action, notes, key = "checkpoint-latest", 
         : [buildCheckpointStartText(updated_at), ...notesLines.filter(Boolean), "\u2705 End synced checkpoint"];
       const contentText = contentLines.join("\n");
       const created = await doCreatePage({
-        parent_id: NOTION_SYNC_PARENT_PAGE_ID,
+        parent_id: NOTION_CHECKPOINTS_PARENT_PAGE_ID,
         parent_type: "page",
         // Titled with the key (2026-10-28): every checkpoint page used to be
         // called "Session Checkpoint", so with several keys in the sidebar the
