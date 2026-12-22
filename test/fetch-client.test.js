@@ -390,3 +390,36 @@ describe("Fetch Connector - headers across redirects", () => {
     }
   });
 });
+
+describe("Fetch Connector - timeout and size limit", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    dns.lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+  });
+
+  const streamed = (bytes, cancel = vi.fn()) => ({
+    status: 200,
+    ok: true,
+    headers: { get: () => "text/plain" },
+    body: new ReadableStream({
+      pull(c) { c.enqueue(new Uint8Array(bytes).fill(97)); },
+      cancel,
+    }),
+  });
+
+  it("stops an endless response at 5 MB and cancels it", async () => {
+    const cancel = vi.fn();
+    undiciFetch.mockResolvedValueOnce(streamed(1024 * 1024 + 1, cancel));
+    const res = await fetchUrl("https://a.example/");
+    expect(res.truncated).toBe(true);
+    expect(res.text).toHaveLength(5 * 1024 * 1024);
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it("passes an abort signal to fetch", async () => {
+    undiciFetch.mockResolvedValueOnce({ status: 200, ok: true, headers: { get: () => "" }, text: async () => "hi" });
+    const res = await fetchUrl("https://a.example/");
+    expect(res).toMatchObject({ text: "hi", truncated: false });
+    expect(undiciFetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+  });
+});

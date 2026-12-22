@@ -32,9 +32,9 @@ export function register(server) {
     },
     async ({ url, method = "GET", body, max_chars = 500000, raw_html = false, headers = {} }) => {
       const mergedHeaders = body ? { "Content-Type": "application/json", ...headers } : headers;
-      let status, ok, contentType, text;
+      let status, ok, contentType, text, capped;
       try {
-        ({ status, ok, contentType, text } = await fetchUrl(url, { method, body, headers: mergedHeaders }));
+        ({ status, ok, contentType, text, truncated: capped } = await fetchUrl(url, { method, body, headers: mergedHeaders }));
       } catch (err) {
         // fetchUrl throws on: SSRF-guard rejection, DNS lookup failure, too
         // many redirects, or a raw connect/TLS failure from undici's fetch()
@@ -61,7 +61,8 @@ export function register(server) {
       }
 
       const truncated = output.length > max_chars;
-      const result    = truncated ? output.slice(0, max_chars) + `\n\n[... truncated at ${max_chars} chars — use max_chars to increase]` : output;
+      let result      = truncated ? output.slice(0, max_chars) + `\n\n[... truncated at ${max_chars} chars — use max_chars to increase]` : output;
+      if (capped) result += "\n\n[... download stopped at the 5 MB size limit]";
 
       return {
         content: [{
