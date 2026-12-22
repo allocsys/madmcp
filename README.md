@@ -142,8 +142,8 @@ blocking the rest.
 | Jules | jules.google.com/settings#api → API key (max 3 per account, no unauthenticated tier) |
 
 **3. Set two security env vars — don't skip these.**
-- `MCP_SHARED_KEY` — any long random string. Unset = `/mcp` is open to
-  anyone who has your server's URL, tokens and all.
+- `MCP_SHARED_KEY` — any long random string. Unset = `/mcp` refuses
+  every request.
 - `IP_ALLOWLIST_ENABLED` — on by default, pre-set to Claude's published
   connector IP range, so leave it alone if you're only ever connecting from
   Claude.ai. Set it to `false` temporarily to test with curl/Postman from
@@ -392,7 +392,7 @@ All tokens are optional independently — a connector's tools fail at call time
 | `NOTION_INDEX_DATABASE_ID` | Database used for entity_id → page_id dedup lookups. **Set this yourself** if you're self-hosting — the default points to a database in the original deployer's own Notion workspace, which your integration won't have access to. Create a database in your workspace, share it with your integration (notion.so/my-integrations), and use its ID (the 32-char segment in its URL). |
 | `NOTION_SYNC_PARENT_PAGE_ID` | Parent page for pages created by `sync_mem0_to_notion`. **Set this yourself** if you're self-hosting, same reason as above — the default points to a page in the original deployer's workspace. Share a page in your own workspace with your integration and use its page ID. |
 | `NOTION_CHECKPOINTS_PARENT_PAGE_ID` | Parent page for new `checkpoint` pages. Defaults to `NOTION_SYNC_PARENT_PAGE_ID`. |
-| `MCP_SHARED_KEY` | Shared-secret auth for `/mcp`. Unset = endpoint is open to anyone with the URL — set this in any real deployment. |
+| `MCP_SHARED_KEY` | Shared-secret auth for `/mcp`. Required: unset = every request is refused with 503. |
 | `IP_ALLOWLIST_ENABLED` | Set `false` to disable the IP allowlist (default: enabled) |
 | `ALLOWED_IP_RANGES` | Comma-separated CIDR ranges allowed to call `/mcp` (defaults to Anthropic's published connector range) |
 | `TRUST_PROXY_HOPS` | Number of reverse-proxy hops to trust for client-IP detection (default `1`, matches Render). Adjust if deploying behind a different proxy chain. |

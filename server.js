@@ -91,7 +91,14 @@ function requireAllowedIp(req, res, next) {
 // currently support request-header auth for MCP servers on this account.
 // Prefer the header for any client that does support it.
 function requireMcpKey(req, res, next) {
-  if (!MCP_SHARED_KEY) return next();
+  // Fail closed: without a configured key nobody gets in.
+  if (!MCP_SHARED_KEY) {
+    return res.status(503).json({
+      jsonrpc: "2.0",
+      error: { code: -32001, message: "Server misconfigured: MCP_SHARED_KEY is not set" },
+      id: null,
+    });
+  }
   const headerKey = req.get("x-manufact-key");
   const pathKey   = req.params.key;
   if ((headerKey && safeEqual(headerKey, MCP_SHARED_KEY)) || (pathKey && safeEqual(pathKey, MCP_SHARED_KEY))) {
@@ -248,7 +255,7 @@ if (process.env.NODE_ENV !== "test" && !process.env.VERCEL) {
     if (!CONTEXT7_API_KEY) console.warn("NOTE: CONTEXT7_API_KEY is not set. Context7 tools will work but at lower, unauthenticated rate limits.");
     if (!GEMINI_API_KEY) console.warn("WARNING: GEMINI_API_KEYS (or legacy GEMINI_API_KEY) is not set. delegate_agent will fail entirely, and delegate_research's precision mode (url+question) will fail (wide mode is Exa-backed and unaffected).");
     if (!JULES_API_KEY) console.warn("WARNING: JULES_API_KEY is not set. jules_* tools will fail.");
-    if (!MCP_SHARED_KEY) console.warn("WARNING: MCP_SHARED_KEY is not set. The /mcp, /mcp/:key, and / endpoints are OPEN to anyone who has the URL.");
+    if (!MCP_SHARED_KEY) console.warn("WARNING: MCP_SHARED_KEY is not set. The /mcp, /mcp/:key, and / endpoints will refuse all requests until it is set.");
     if (!GITHUB_APP_ID || !GITHUB_APP_INSTALLATION_ID || !GITHUB_APP_PRIVATE_KEY) console.warn("NOTE: GITHUB_APP_ID/GITHUB_APP_INSTALLATION_ID/GITHUB_APP_PRIVATE_KEY not fully set. gh_token (private-repo sandbox clone) will fail until the GitHub App is configured.");
     if (DELEGATE_AGENT_ASYNC === "qstash" && !isQStashConfigured()) console.warn("WARNING: DELEGATE_AGENT_ASYNC=qstash but QStash isn't fully configured (QSTASH_TOKEN and/or AGENT_WORKER_URL missing) -- delegate_agent will silently fall back to today's synchronous behavior instead of Scenario B's background chaining.");
     if (EDITOR_AGENT_ASYNC === "qstash" && !isEditorQStashConfigured()) console.warn("WARNING: EDITOR_AGENT_ASYNC=qstash but QStash isn't fully configured for delegate_editor (QSTASH_TOKEN and/or a derivable/explicit EDITOR_WORKER_URL missing -- see config.js's deriveEditorWorkerUrl) -- delegate_editor will silently fall back to today's synchronous behavior instead of background chaining.");
