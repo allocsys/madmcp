@@ -14,7 +14,7 @@
     "lint": "eslint ."
   },
   "dependencies": {
-    "@babel/parser": "^8.1.5",
+    "@babel/parser": "^8.1.9",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@upstash/qstash": "^2.13.0",
     "@upstash/redis": "^1.41.1",
